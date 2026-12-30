@@ -1,0 +1,64 @@
+#!/bin/bash
+# The few things in Settings that need root. Run through sudo by perch-settings.
+#   admin check | upgrade | firefox | auto on|off | firewall on|off | source <address>|off
+set -u
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C.UTF-8 DEBIAN_FRONTEND=noninteractive
+[ "$(id -u)" = 0 ] || { echo "Run this with sudo."; exit 1; }
+WAIT="-o DPkg::Lock::Timeout=120"
+PATIENCE="-o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=2"
+RUN=/run/perch-update
+
+job() {  # in its own unit, so that closing the window or restarting the desktop cannot cut it short
+  if systemctl is-active -q "$1"; then  # wait for the one that runs
+    while systemctl is-active -q "$1"; do sleep 1; done; exit 0
+  fi
+  systemctl reset-failed "$1" 2>/dev/null
+  mkdir -p "/run/$1"; echo "0 Starting" > "/run/$1/status"; : > "/run/$1/log"
+  exec systemd-run -q --collect --wait --unit="$1" /usr/lib/perch/admin "$2"
+}
+apt_with_progress() {
+  mkdir -p $RUN; mkfifo -m 600 $RUN/fd.$$ || exit 1
+  # apt reports "dlstatus:n:percent:text" and "pmstatus:package:percent:text"
+  while IFS=: read -r kind what percent text; do
+    p=${percent%%.*}; [[ $p =~ ^[0-9]+$ ]] || continue
+    case $kind in dlstatus) echo "$((p * 4 / 10)) Downloading" ;; pmstatus) echo "$((40 + p * 6 / 10)) Installing" ;; *) continue ;; esac > $RUN/new && mv $RUN/new $RUN/status
+  done < $RUN/fd.$$ &
+  apt-get $WAIT $PATIENCE -y -o APT::Status-Fd=5 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \
+    -o APT::Install-Recommends=false "$@" 5> $RUN/fd.$$ >> $RUN/log 2>&1
+  code=$?
+  rm -f $RUN/fd.$$
+  apt-get clean
+  [ $code = 0 ] && echo "100 Done" > $RUN/status || echo "-1 Failed" > $RUN/status
+  exit $code
+}
+
+case ${1:-} in
+check)
+  apt-get $WAIT -qq update 2>&1 | grep '^[EW]:' | head -5
+  exit "${PIPESTATUS[0]}" ;;
+upgrade) job perch-update upgrade-now ;;
+upgrade-now) apt_with_progress --with-new-pkgs upgrade ;;
+firefox)  # allowed without a password, see /etc/sudoers.d/perch-firefox
+  [ ! -x /usr/bin/firefox ] || exit 0
+  curl -sfI -m 15 -o /dev/null https://packages.mozilla.org/apt/dists/mozilla/Release || { echo OFFLINE; exit 1; }
+  job perch-firefox firefox-now ;;
+firefox-now)
+  RUN=/run/perch-firefox
+  apt-get $WAIT $PATIENCE -qq update >> $RUN/log 2>&1
+  apt_with_progress install firefox ;;
+auto)
+  case ${2:-} in on) v=1 ;; off) v=0 ;; *) exit 2 ;; esac
+  printf 'APT::Periodic::Update-Package-Lists "%s";\nAPT::Periodic::Unattended-Upgrade "%s";\nAPT::Periodic::AutocleanInterval "7";\n' $v $v > /etc/apt/apt.conf.d/20auto-upgrades ;;
+firewall)
+  case ${2:-} in on) ufw --force enable ;; off) ufw disable ;; *) exit 2 ;; esac ;;
+source)  # where updates of the desktop itself come from
+  f=/etc/apt/sources.list.d/pipit.sources
+  case ${2:-} in
+    off) rm -f $f ;;
+    https://*|http://*)  # the packages are signed, whichever way they travel
+      [[ $2 =~ ^[A-Za-z0-9:/._~%-]+$ ]] || { echo "That address is not valid."; exit 2; }
+      printf 'Types: deb\nURIs: %s\nSuites: ./\nSigned-By: /usr/share/keyrings/pipit.gpg\n' "${2%/}/" > $f ;;
+    *) echo "Give a web address, or off."; exit 2 ;;
+  esac ;;
+*) sed -n '2,3p' "$0"; exit 2 ;;
+esac

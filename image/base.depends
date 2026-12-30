@@ -1,0 +1,9 @@
+# What pipit-base depends on. A package added here reaches installed systems with the next update.
+perch-desktop
+greetd curl network-manager wpasupplicant udisks2 polkitd sudo xinit xserver-xorg-core xserver-xorg-input-libinput
+pipewire pipewire-pulse pipewire-alsa wireplumber libspa-0.2-bluetooth bluez rfkill
+unattended-upgrades ufw
+cups cups-client cups-filters ipp-usb avahi-daemon libnss-mdns sane-utils sane-airscan
+printer-driver-gutenprint printer-driver-brlaser printer-driver-splix
+webp-pixbuf-loader heif-gdk-pixbuf librsvg2-common
+fonts-inter fonts-jetbrains-mono fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji

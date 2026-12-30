@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Settings
+Comment=Wallpaper, display, sound, keyboard
+Exec=perch-settings
+Icon=perch-settings
+Categories=Settings;

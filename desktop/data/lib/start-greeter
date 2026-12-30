@@ -1,0 +1,6 @@
+#!/bin/sh
+# Started by greetd when nobody is logged in: the login screen, or a text login if graphics fail.
+rm -f "$XDG_RUNTIME_DIR/greeter-shown"
+startx /usr/bin/perch-greeter -- "vt${XDG_VTNR:-1}" -keeptty -nolisten tcp >"$XDG_RUNTIME_DIR/greeter.log" 2>&1
+[ -e "$XDG_RUNTIME_DIR/greeter-shown" ] && exit 0
+exec agreety --cmd "/bin/bash -l"

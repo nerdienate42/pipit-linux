@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Text Editor
+Comment=Write and edit text files
+Exec=perch-edit %f
+Icon=perch-edit
+Categories=Utility;TextEditor;
+MimeType=text/plain;application/json;text/x-shellscript;

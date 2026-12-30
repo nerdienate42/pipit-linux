@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=System Monitor
+Comment=See what is running
+Exec=perch-monitor
+Icon=perch-monitor
+Categories=System;Monitor;

@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Firefox
+Comment=Browse the web. Downloaded from Mozilla at the first start
+Exec=firefox %u
+Icon=perch-web
+Categories=Network;WebBrowser;

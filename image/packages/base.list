@@ -1,0 +1,30 @@
+# kernel, live boot, init (the kernel itself is per architecture)
+live-boot live-boot-initramfs-tools initramfs-tools zstd
+systemd systemd-sysv systemd-timesyncd systemd-zram-generator libpam-systemd dbus dbus-user-session udev kmod
+# login: greetd checks passwords through PAM, the greeter is ours
+greetd passwd
+# command line basics
+bash-completion sudo less nano procps psmisc iproute2 iputils-ping ca-certificates curl usbutils pciutils gpgv
+file xz-utils unzip zip ncurses-base ncurses-bin
+# disks, file systems, installer
+udisks2 polkitd e2fsprogs dosfstools exfatprogs ntfs-3g fdisk os-prober grub2-common efibootmgr shim-signed
+# updates and firewall
+unattended-upgrades python3-distro-info ufw
+# network
+network-manager wpasupplicant wireless-regdb rfkill bluez
+# sound
+rtkit pipewire pipewire-pulse pipewire-alsa wireplumber libspa-0.2-bluetooth alsa-ucm-conf alsa-utils
+# display server and drivers (the desktop itself is ours)
+xserver-xorg-core xserver-xorg-legacy xserver-xorg-input-libinput xserver-xorg-video-fbdev
+libepoxy0 libgl1 libegl1 libgles2 libxcomposite1 libxdamage1 libxss1
+xinit x11-xserver-utils x11-xkb-utils xkb-data libgl1 libglx-mesa0 libgl1-mesa-dri brightnessctl xdg-utils
+# virtual machines: window size and clipboard
+spice-vdagent
+# printing and scanning. Printers that speak IPP need no driver; the other three packages cover most older ones
+cups cups-client cups-filters ipp-usb avahi-daemon libnss-mdns
+printer-driver-gutenprint printer-driver-brlaser printer-driver-splix
+sane-utils sane-airscan
+# pictures, documents, films and music
+libpoppler-glib8t64 libgdk-pixbuf-2.0-0 webp-pixbuf-loader heif-gdk-pixbuf librsvg2-common libmpv2 libegl1
+# fonts, icons
+fonts-inter fonts-jetbrains-mono fonts-dejavu-core fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji hicolor-icon-theme adwaita-icon-theme

@@ -1,0 +1,7 @@
+# Pipit: the login screen on the graphical console. Nobody gets in without a password.
+[terminal]
+vt = 7
+
+[default_session]
+command = "/usr/lib/perch/start-greeter"
+user = "_greetd"

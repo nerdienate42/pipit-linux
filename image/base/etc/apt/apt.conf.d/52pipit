@@ -1,0 +1,13 @@
+// Installed by themselves, once a day: Debian's security updates, Firefox and updates of the Pipit desktop.
+// Everything else waits in Settings, Software Update.
+#clear Unattended-Upgrade::Allowed-Origins;
+#clear Unattended-Upgrade::Origins-Pattern;
+Unattended-Upgrade::Origins-Pattern {
+  "origin=Debian,codename=${distro_codename},label=Debian-Security";
+  "origin=Debian,codename=${distro_codename}-security,label=Debian-Security";
+  "origin=Pipit,label=Pipit";
+  "site=packages.mozilla.org";
+};
+Unattended-Upgrade::Remove-Unused-Kernel-Packages "true";
+Unattended-Upgrade::Automatic-Reboot "false";
+Dpkg::Options { "--force-confdef"; "--force-confold"; };

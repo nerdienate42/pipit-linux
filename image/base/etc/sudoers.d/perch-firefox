@@ -1,0 +1,2 @@
+# Opening Firefox for the first time downloads it, without asking for a password. This allows that one command and nothing else.
+%sudo ALL=(root) NOPASSWD: /usr/lib/perch/admin firefox

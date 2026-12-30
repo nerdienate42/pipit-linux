@@ -1,0 +1,4 @@
+#!/bin/sh
+# Started by greetd after a login: runs the X server with the Perch desktop in it.
+cd "$HOME" || cd /
+exec startx /usr/bin/perch-session -- "vt${XDG_VTNR:-1}" -keeptty -nolisten tcp >"${XDG_RUNTIME_DIR:-/tmp}/perch-session.log" 2>&1

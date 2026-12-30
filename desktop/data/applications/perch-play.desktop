@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Media Player
+Comment=Play films and music
+Exec=perch-play %F
+Icon=perch-play
+Categories=AudioVideo;Player;
+MimeType=video/mp4;video/x-matroska;video/webm;video/quicktime;video/x-msvideo;video/ogg;video/mpeg;video/x-ms-wmv;audio/mpeg;audio/ogg;audio/flac;audio/x-wav;audio/mp4;audio/aac;audio/opus;audio/x-ms-wma;

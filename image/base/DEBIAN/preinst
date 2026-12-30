@@ -1,0 +1,6 @@
+#!/bin/sh
+set -e
+# The system calls itself Pipit; Debian's own file stays beside it
+if [ "$1" = install ] || [ "$1" = upgrade ]; then
+  dpkg-divert --package pipit-base --add --rename --divert /usr/lib/os-release.debian /usr/lib/os-release >/dev/null
+fi

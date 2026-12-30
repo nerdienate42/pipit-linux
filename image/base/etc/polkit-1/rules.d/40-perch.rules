@@ -1,0 +1,12 @@
+// People logged in at the computer who may administer it can join networks, set the time zone
+// and open its disks from the desktop. Everything else keeps Debian's rules and asks for a password.
+polkit.addRule(function(action, subject) {
+    if (subject.local && subject.active && subject.isInGroup("sudo") &&
+        (action.id == "org.freedesktop.timedate1.set-timezone" ||
+         action.id == "org.freedesktop.udisks2.filesystem-mount-system" ||
+         action.id == "org.freedesktop.NetworkManager.network-control" ||
+         action.id == "org.freedesktop.NetworkManager.enable-disable-wifi" ||
+         action.id == "org.freedesktop.NetworkManager.wifi.scan" ||
+         action.id == "org.freedesktop.NetworkManager.settings.modify.system"))
+        return polkit.Result.YES;
+});

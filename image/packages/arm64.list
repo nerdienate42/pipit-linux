@@ -1,0 +1,3 @@
+linux-image-arm64 grub-efi-arm64-bin grub-efi-arm64-signed
+firmware-linux-free firmware-misc-nonfree firmware-amd-graphics firmware-iwlwifi firmware-realtek
+firmware-atheros firmware-mediatek firmware-brcm80211

@@ -1,0 +1,5 @@
+# The signing key. Never publish it.
+keys/
+# Built files: ISOs are in Releases, packages on the gh-pages branch
+out/
+build/

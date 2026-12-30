@@ -1,0 +1,8 @@
+PRETTY_NAME="Pipit Linux @VERSION@"
+NAME="Pipit Linux"
+VERSION_ID="@VERSION@"
+VERSION="@VERSION@"
+VERSION_CODENAME=trixie
+DEBIAN_CODENAME=trixie
+ID=pipit
+ID_LIKE=debian

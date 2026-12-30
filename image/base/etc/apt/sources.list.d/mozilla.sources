@@ -1,0 +1,6 @@
+# Firefox, straight from Mozilla. Debian only has the ESR edition.
+Types: deb
+URIs: https://packages.mozilla.org/apt
+Suites: mozilla
+Components: main
+Signed-By: /usr/share/keyrings/mozilla.asc

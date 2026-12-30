@@ -1,0 +1,10 @@
+Package: pipit-base
+Version: @VERSION@
+Architecture: all
+Maintainer: Pipit Linux <root@localhost>
+Section: metapackages
+Priority: optional
+Depends: @DEPENDS@
+Description: Pipit Linux
+ Depends on everything a Pipit system is made of and holds its settings, so that
+ programs and settings added in a later version arrive as an ordinary update.

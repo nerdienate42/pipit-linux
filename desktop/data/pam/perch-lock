@@ -1,0 +1,3 @@
+# Checks the password on the lock screen
+@include common-auth
+@include common-account

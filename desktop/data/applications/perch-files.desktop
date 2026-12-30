@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Files
+Comment=Browse and organise files
+Exec=perch-files %f
+Icon=perch-files
+Categories=System;FileManager;
+MimeType=inode/directory;

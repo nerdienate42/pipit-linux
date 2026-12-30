@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Install Pipit
+Comment=Put Pipit Linux on this computer
+Exec=perch-install
+Icon=perch-install
+Categories=System;

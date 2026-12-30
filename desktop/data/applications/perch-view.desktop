@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Viewer
+Comment=Look at pictures and PDF documents
+Exec=perch-view %f
+Icon=perch-view
+Categories=Graphics;Viewer;
+MimeType=application/pdf;image/png;image/jpeg;image/gif;image/webp;image/avif;image/heif;image/svg+xml;image/bmp;image/tiff;image/x-icon;

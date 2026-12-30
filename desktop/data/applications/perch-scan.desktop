@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Scanner
+Comment=Scan pages to PDF or pictures
+Exec=perch-scan
+Icon=perch-scan
+Categories=Graphics;Scanning;

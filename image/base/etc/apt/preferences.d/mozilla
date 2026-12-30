@@ -1,0 +1,8 @@
+Explanation: Firefox and its languages come from Mozilla, and nothing else does
+Package: firefox firefox-l10n-*
+Pin: origin packages.mozilla.org
+Pin-Priority: 1000
+
+Package: *
+Pin: origin packages.mozilla.org
+Pin-Priority: -1

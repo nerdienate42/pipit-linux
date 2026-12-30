@@ -1,0 +1,501 @@
+#!/bin/bash
+# Installs the running live system. Run as root by perch-install.
+# Reads key=value lines from standard input: disk, mode, place, fullname, user, password, host, zone, layout, variant.
+#   firefox=1   fetches Firefox from Mozilla if there is an internet connection; without one it comes at its first start
+#   mode=disk   ERASES the whole disk
+#   mode=free   uses the unpartitioned space that starts at sector "place"; nothing is erased
+#   mode=part   ERASES the partition "place" and leaves the others alone
+#   size=MB     how large Pipit becomes with mode disk or free; without it Pipit takes everything
+#   home=rest   what is left becomes a partition for the user's files, or home=/dev/...: an existing ext4 partition, kept as it is
+# Progress goes to /run/perch-install/status as "percent text".
+# With --places it only lists where Pipit could go: tab-separated lines, "disk" and then "place" for each choice on it,
+# and "part" and "gap" for everything on the disk, in order.
+# With --edit it changes partitions, at once and one thing at a time:
+#   --edit table DISK | delete PART | create DISK START MB FORMAT NAME | format PART FORMAT NAME | limits PART | resize PART MB
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C.UTF-8
+T=/run/perch-install/target
+STATUS=/run/perch-install/status
+SRC=/run/live/rootfs/filesystem.squashfs
+MEDIUM=/run/live/medium
+
+fail() { echo "ERROR: $*"; exit 1; }
+step() { echo "$1 $2" > $STATUS.new; mv $STATUS.new $STATUS; }
+
+[ "$(id -u)" = 0 ] || fail "This must run as root."
+LEAST=7500000000
+ESP=c12a7328-f81f-11d2-ba4b-00a0c93ec93b BIOSBOOT=21686148-6449-6e6f-744e-656564454649
+uefi=; [ -d /sys/firmware/efi ] && uefi=1
+
+live=$(findmnt -no SOURCE $MEDIUM || true); livedisk=$live
+[ -b "$live" ] && [ -n "$(lsblk -dno PKNAME "$live")" ] && livedisk=/dev/$(lsblk -dno PKNAME "$live")
+
+inspect() {  # what is on the disk $1
+  table=$(lsblk -dno PTTYPE "$1" | tr -d ' ')
+  ss=$(blockdev --getss "$1")
+  esp=$(lsblk -nrpo NAME,PARTTYPE "$1" | awk -v g=$ESP '$2==g || $2=="0xef" {print $1; exit}')
+  biosboot=$(lsblk -nrpo NAME,PARTTYPE "$1" | awk -v g=$BIOSBOOT '$2==g {print $1; exit}')
+}
+gaps() { sfdisk -qF -o Start,End "$1" 2>/dev/null | awk '$1 ~ /^[0-9]+$/ {print $1, $2}'; }  # free areas, in sectors
+fit() {  # an area of the disk: aligns it to whole megabytes. Sets from, count, size
+  local m=$((1048576 / ss))
+  from=$((($1 + m - 1) / m * m)); [ $from -lt $m ] && from=$m
+  count=$((($2 + 1) / m * m - from)); [ $count -lt 0 ] && count=0
+  size=$((count * ss))
+}
+trouble_free() {  # why the free area cannot be used, if so; with a third argument, for anything but Pipit
+  if [ "$table" = dos ]; then
+    [ -n "${3:-}" ] || [ -z "$uefi" ] || [ -n "$esp" ] || { echo "The disk has an old partition table without an EFI partition"; return; }
+    local main inside
+    main=$(sfdisk -d "$1" | awk -F'[ ,:=]+' '/^\/dev/ {n=$1; sub(/.*[^0-9]/, "", n); if (n < 5) c++} END {print c+0}')
+    inside=$(sfdisk -d "$1" | tr -d ' ' | awk -F'[=,]' -v s="$2" '/type=(5|f|85)$/ || /type=(5|f|85),/ {if (s >= $2 && s < $2 + $4) print 1}')
+    [ -n "$inside" ] || [ "$main" -lt 4 ] || { echo "The disk already has four partitions, the most its old partition table can hold"; return; }
+  elif [ "$table" != gpt ]; then echo "The disk has no partition table"; fi
+}
+trouble_part() {
+  if [ -n "$uefi" ]; then [ -n "$esp" ] || echo "The disk has no EFI partition to start from. Use free space or the whole disk"
+  elif [ "$table" = gpt ] && [ -z "$biosboot" ]; then echo "The disk has no BIOS boot partition to start from. Use free space or the whole disk"; fi
+}
+usable_disk() { [ -b "$1" ] && [ "$(lsblk -dno TYPE "$1")" = disk ] && [ "$(lsblk -dno RO "$1" | tr -d ' ')" = 0 ] && [ "$1" != "$livedisk" ]; }
+
+release() { while read -r m; do [ -n "$m" ] && umount "$m"; done < <(lsblk -nro MOUNTPOINT "$1" | sort -r | grep '^/' || true); }
+RESIZED=/run/perch-resized
+MIN=1000000000  # nothing smaller is offered as a place for files
+field() { lsblk -dnro "$1" "$2" | head -1; }
+number_of() { cat "/sys/class/block/$(basename "$1")/partition"; }
+begin_of() { echo $(($(cat "/sys/class/block/$(basename "$1")/start") * 512 / ss)); }  # in sectors of the disk
+found_at() { lsblk -nrpbo NAME,START,TYPE "$disk" | awk -v s=$(($1 * ss / 512)) '$3=="part" && $2==s {print $1}'; }
+reread() { partx -u "$disk" 2>/dev/null || blockdev --rereadpt "$disk" 2>/dev/null || true; udevadm settle; }
+is_extended() { [[ $1 == 0x5 || $1 == 0xf || $1 == 0x85 ]]; }
+
+kind_of() {  # partition type for a format
+  if [ "$table" = gpt ]; then
+    case $1 in ext4) echo 0FC63DAF-8483-4772-8E79-3D69D8477DE4 ;; efi) echo $ESP ;; bios) echo $BIOSBOOT ;; *) echo EBD0A0A2-B9E5-4433-87C0-68B6B72699C7 ;; esac
+  else case $1 in ext4) echo 83 ;; efi) echo ef ;; ntfs|exfat) echo 7 ;; fat32) echo c ;; *) fail "This disk's partition table cannot hold that." ;; esac; fi
+}
+make_files() {  # partition, format, name
+  case $2 in
+    ext4) mkfs.ext4 -qF -L "${3:0:16}" "$1" ;;
+    ntfs) mkntfs -Q -F -q -L "${3:0:32}" "$1" ;;
+    exfat) mkfs.exfat -L "${3:0:11}" "$1" ;;
+    fat32) mkfs.vfat -F 32 -n "$(echo "${3:0:11}" | tr a-z A-Z)" "$1" ;;
+    efi) mkfs.vfat -F 32 -n EFI "$1" ;;
+    bios) true ;;
+    *) fail "Unknown format: $2" ;;
+  esac >/dev/null 2>&1 || fail "The partition could not be formatted."
+}
+good_name() { [[ $1 =~ ^[A-Za-z0-9\ ._-]*$ ]] || fail "The name can only use letters, digits, spaces and . _ -"; }
+
+limits() {  # sets low and high, in bytes, for the size of partition $1
+  local n f begin next info
+  n=$(field FSTYPE "$1"); size=$(blockdev --getsize64 "$1"); begin=$(begin_of "$1"); low=$size
+  next=$(gaps "$disk" | awk -v s=$((begin + size / ss)) '$1 >= s && $1 <= s + 2048 {print $2 + 1; exit}')
+  high=$size
+  if [ -n "$next" ]; then
+    next=$(((next / (1048576 / ss) * (1048576 / ss) - begin) * ss))  # ends on a whole megabyte
+    [ $next -le "$size" ] || high=$next
+  fi
+  case $n in
+    ext4|ext3|ext2)
+      f=$(e2fsck -fp "$1" 2>&1) || [ $? -le 1 ] || fail "The files on this partition need a repair first."
+      info=$(resize2fs -P "$1" 2>/dev/null | grep -o '[0-9]*$'); [ -n "$info" ] || fail "It could not be found out how full this partition is."
+      low=$((info * $(dumpe2fs -h "$1" 2>/dev/null | awk '/^Block size/{print $3}')))
+      ;;
+    ntfs)
+      info=$(ntfsresize --info --force --no-progress-bar "$1" 2>&1) || fail "$(ntfs_trouble "$info")"
+      # Refuses what Windows left unfinished. Its own resizing also asks Windows for a check, which must not stop a second change.
+      grep -qxs "$(field UUID "$1")" $RESIZED || ntfsresize --info --no-progress-bar "$1" >/dev/null 2>&1 || fail "$(ntfs_trouble "$info")"
+      low=$(echo "$info" | sed -n 's/^You might resize at \([0-9]*\) bytes.*/\1/p'); [ -n "$low" ] || { echo "$info" | grep -q 'volume is full' && low=$size || fail "$(ntfs_trouble "$info")"; } ;;
+    "") fail "It is not formatted. Delete it and make a new one instead." ;;
+    BitLocker) fail "It is encrypted with BitLocker. Shrink it in Windows (Disk Management)." ;;
+    *) fail "The format $n cannot change its size here." ;;
+  esac
+  low=$((low + low / 20 + 64 * 1048576)); [ $low -le $size ] || low=$size   # a little air
+}
+ntfs_trouble() {
+  case $1 in
+    *hibernat*|*unclean*|*inconsisten*|*chkdsk*|*dirty*|*scheduled*) echo "Windows was not fully shut down, or wants to check this partition. Start Windows, hold Shift while clicking Shut Down, then try again." ;;
+    *) echo "This Windows partition cannot be read safely. Check it in Windows first." ;;
+  esac
+}
+
+if [ "${1:-}" = --edit ]; then
+  what=${2:-}; target=${3:-}
+  case $what in
+    table|create) disk=$target ;;
+    delete|format|limits|resize)
+      [ "$(lsblk -dno TYPE "$target" 2>/dev/null)" = part ] || fail "$target is not a partition."
+      disk=/dev/$(lsblk -dno PKNAME "$target") ;;
+    *) fail "Unknown change: $what" ;;
+  esac
+  usable_disk "$disk" || fail "$disk cannot be changed. It is write-protected, not a disk, or the one Pipit is running from."
+  exec 9>/run/perch-partition.lock; flock -n 9 || fail "Another change is still running."
+  inspect "$disk"
+  if [ $what = table ]; then
+    [ "$(lsblk -nro TYPE "$disk" | grep -cvE '^(disk|part)$')" = 0 ] || fail "The disk is in use by a volume group or an encrypted disk."
+    release "$disk"
+    wipefs -afq "$disk"
+    {  # with what a computer needs to start from it
+      echo "label: gpt"
+      [ "$(uname -m)" = x86_64 ] && echo "size=1MiB, type=$BIOSBOOT, name=boot"
+      echo "size=512MiB, type=$ESP, name=EFI"
+    } | sfdisk -q --wipe always --wipe-partitions always "$disk" || fail "The disk could not be prepared."
+    udevadm settle; inspect "$disk"
+    make_files "$esp" efi ""
+    exit 0
+  fi
+  if [ $what = create ]; then
+    start=$4; mb=$5; format=$6; name=${7:-}
+    good_name "$name"; [[ $start =~ ^[0-9]+$ && $mb =~ ^[0-9]+$ && $mb -ge 1 ]] || fail "That size is not valid."
+    from=
+    while read -r a b; do [ "$a" = "$start" ] && fit "$a" "$b" && break; done < <(gaps "$disk")
+    [ -n "$from" ] || fail "The free space has changed. Look again."
+    why=$(trouble_free "$disk" "$from" any); [ -z "$why" ] || fail "$why."
+    inside=; [ "$table" != dos ] || [ -z "$(sfdisk -d "$disk" | tr -d ' ' | awk -F'[=,]' -v s="$from" '/type=(5|f|85)(,|$)/ {if (s >= $2 && s < $2 + $4) print 1}')" ] || inside=1
+    m=$((1048576 / ss)); [ -z "$inside" ] || { from=$((from + m)); count=$((count - m)); }
+    want=$((mb * m)); [ $want -le $count ] || want=$count
+    [ $want -ge $m ] || fail "There is no room."
+    type=$(kind_of "$format") || { echo "$type"; exit 1; }
+    echo "start=$from, size=$want, type=$type$([ "$table" = gpt ] && [ -n "$name" ] && printf ', name="%s"' "$name")" \
+      | sfdisk -q --append --no-reread --wipe never --wipe-partitions always "$disk" || fail "The partition could not be made."
+    reread
+    p=$(found_at "$from"); [ -b "$p" ] || fail "The new partition did not appear."
+    wipefs -afq "$p"; make_files "$p" "$format" "$name"
+    udevadm settle; echo "$p"; exit 0
+  fi
+  [ "$(lsblk -nro NAME "$target" | wc -l)" = 1 ] || fail "It is in use by a volume group or an encrypted disk."
+  ext=; is_extended "$(field PARTTYPE "$target")" && ext=1
+  number=$(number_of "$target")
+  if [ $what = delete ]; then
+    if [ -n "$ext" ] && [ "$(lsblk -nrpo NAME "$disk" | grep -cE '[^0-9]([5-9]|[1-9][0-9]+)$')" != 0 ]; then fail "Delete the partitions inside it first."; fi
+    release "$target"
+    [ -n "$ext" ] || wipefs -afq "$target"
+    sfdisk -q --no-reread --delete "$disk" "$number" || fail "The partition could not be deleted."
+    partx -d --nr "$number" "$disk" 2>/dev/null || true
+    [ "$table" != dos ] || [ "$number" -lt 5 ] || { partx -d --nr 5: "$disk" 2>/dev/null || true; partx -a --nr 5: "$disk" 2>/dev/null || true; }  # the ones after it moved up a number
+    reread; exit 0
+  fi
+  [ -z "$ext" ] || fail "It only holds other partitions."
+  if [ $what = format ]; then
+    good_name "${5:-}"; type=$(kind_of "$4") || { echo "$type"; exit 1; }
+    release "$target"; wipefs -afq "$target"
+    make_files "$target" "$4" "${5:-}"
+    sfdisk -q --no-reread --part-type "$disk" "$number" "$type" || fail "The type of the partition could not be set."
+    reread; exit 0
+  fi
+  release "$target"
+  limits "$target"
+  if [ $what = limits ]; then echo "$low $high"; exit 0; fi
+  mb=$4; [[ $mb =~ ^[0-9]+$ ]] || fail "That size is not valid."
+  want=$((mb * 1048576)); [ $want -le $high ] || want=$high   # rounding must never reach into the next partition
+  [ $want -ge $low ] || fail "The files on it need more room than that."
+  [ $want -ne "$size" ] || exit 0
+  fs=$(field FSTYPE "$target")
+  files() {  # makes the file system fit, $1 bytes or the whole partition
+    case $fs in
+      ntfs) ntfsresize --no-action --force --force --no-progress-bar ${1:+--size "$1"} "$target" >/dev/null 2>&1 || return 1   # a rehearsal, which changes nothing
+            ntfsresize --force --force --no-progress-bar ${1:+--size "$1"} "$target" >/dev/null 2>&1 ;;
+      *) resize2fs "$target" ${1:+$(($1 / 1024))K} >/dev/null 2>&1 ;;
+    esac
+  }
+  [ "$fs" != ntfs ] || field UUID "$target" >> $RESIZED
+  table_size() { echo "size=$(($1 / ss))" | sfdisk -q --no-reread -N "$number" "$disk" >/dev/null; reread; }
+  if [ $want -lt "$size" ]; then  # files first, then the border
+    files $want || fail "The files could not be moved together. The partition keeps its size."
+    table_size $want || fail "The files fit, but the partition's border could not be moved. Nothing is lost."
+  else
+    table_size $want || fail "The partition could not grow."
+    files "" || fail "The partition grew, but its files do not use the new room yet."
+  fi
+  [ "$(blockdev --getsize64 "$target")" = $want ] || fail "The new size is not visible yet. Restart before you go on."
+  exit 0
+fi
+
+if [ "${1:-}" = --places ]; then
+  shopt -s extglob
+  for d in $(lsblk -dnpo NAME,TYPE | awk '$2=="disk"{print $1}'); do
+    [[ $d != /dev/@(zram|fd)* ]] && usable_disk "$d" || continue
+    bytes=$(blockdev --getsize64 "$d"); [ "$bytes" -ge 1000000000 ] || continue
+    inspect "$d"
+    printf 'disk\t%s\t%s\t%s\t%s\n' "$d" "$bytes" "$(lsblk -dno TRAN "$d")" "$(lsblk -dno MODEL "$d" | xargs -0 | head -1)"
+    parts=$(lsblk -nrpo NAME,TYPE "$d" | awk '$2=="part"{print $1}' | sort -V)
+    holds=
+    for p in $parts; do
+      n=$(lsblk -dno LABEL "$p"); f=$(lsblk -dno FSTYPE "$p"); [ -n "$n" ] || { [ "$f" = ntfs ] && n="Windows files" || n=$f; }
+      [ -n "$n" ] && holds+="${holds:+, }$n"
+    done
+    [ -n "$parts" ] || holds=$(lsblk -dno FSTYPE "$d")
+    printf 'place\tdisk\t\t%s\t%s\t%s\n' "$bytes" "$holds" "$([ "$bytes" -ge $LEAST ] || echo "Too small, 8 GB are needed")"
+    {  # everything on it, in order: part|gap, start, device, bytes, format, name, role
+      while read -r a b; do fit "$a" "$b"; [ $size -lt 2000000 ] || [ -z "$table" ] || printf '%s\tgap\t%s\t\t%s\t\t\t\n' "$from" "$a" "$size"; done < <(gaps "$d")
+      for p in $parts; do
+        type=$(lsblk -dno PARTTYPE "$p"); role=
+        case $type in $ESP|0xef) role=efi ;; $BIOSBOOT) role=bios ;; esac; is_extended "$type" && role=extended
+        size=$(lsblk -bdno SIZE "$p" | tr -d ' '); [ "$role" != extended ] || size=$(sfdisk -d "$d" | tr -d ' ' | sed -n "s|^$p:.*size=\([0-9]*\),.*|\1|p" | awk -v s="$ss" '{printf "%.0f", $1 * s}')
+        [ "$(lsblk -nro NAME "$p" | wc -l)" = 1 ] || role=busy
+        begin=$(begin_of "$p"); printf '%s\tpart\t%s\t%s\t%s\t%s\t%s\t%s\n' "$begin" "$begin" "$p" "$size" "$(lsblk -dno FSTYPE "$p")" "$(lsblk -dno LABEL "$p")" "$role"
+      done
+    } | sort -n | cut -f2-
+    [ -n "$parts" ] || continue
+    while read -r a b; do
+      fit "$a" "$b"; [ $size -ge 1000000000 ] || continue
+      why=$(trouble_free "$d" "$from"); [ $size -ge $((LEAST + 600000000)) ] || why="Too small, 8 GB are needed"
+      printf 'place\tfree\t%s\t%s\t\t%s\n' "$a" "$size" "$why"
+    done < <(gaps "$d")
+    for p in $parts; do
+      size=$(blockdev --getsize64 "$p" 2>/dev/null || echo 0); type=$(lsblk -dno PARTTYPE "$p")
+      [ "$size" -ge 1000000000 ] && [[ $type != $ESP && $type != 0x5 && $type != 0xf && $type != 0x85 ]] || continue
+      why=$(trouble_part)
+      [ "$(lsblk -nro NAME "$p" | wc -l)" = 1 ] || why="It is in use by a volume group or an encrypted disk"
+      [ "$size" -ge $LEAST ] || why="Too small, 8 GB are needed"
+      n=$(lsblk -dno LABEL "$p"); f=$(lsblk -dno FSTYPE "$p")
+      printf 'place\tpart\t%s\t%s\t%s\t%s\n' "$p" "$size" "${n:-$( [ "$f" = ntfs ] && echo "Windows files" || echo "$f")}" "$why"
+    done
+  done
+  exit 0
+fi
+
+declare -A O=()
+while IFS= read -r line; do case $line in [a-z]*=*) O[${line%%=*}]=${line#*=} ;; esac; done
+line=
+mode=${O[mode]:-disk}; place=${O[place]:-}
+disk=${O[disk]:-}; user=${O[user]:-}; host=${O[host]:-}; zone=${O[zone]:-Etc/UTC}; layout=${O[layout]:-us}; variant=${O[variant]:-}
+name=${O[fullname]:-$user}
+
+# ---- refuse anything doubtful before touching the disk
+[ -d $SRC ] && [ -f $MEDIUM/live/vmlinuz ] || fail "This only works in the live system."
+usable_disk "$disk" || fail "$disk cannot be used. It is write-protected, not a disk, or the one Pipit is running from."
+inspect "$disk"
+case $mode in
+  disk) size=$(blockdev --getsize64 "$disk") ;;
+  free)
+    from=
+    while read -r a b; do [ "$a" = "$place" ] && fit "$a" "$b" && break; done < <(gaps "$disk")
+    [ -n "$from" ] || fail "The free space on $disk has changed. Look again."
+    why=$(trouble_free "$disk" "$from"); [ -z "$why" ] || fail "$why." ;;
+  part)
+    [ "$(lsblk -dno TYPE "$place" 2>/dev/null)" = part ] && [ "/dev/$(lsblk -dno PKNAME "$place")" = "$disk" ] && [ "$place" != "$esp" ] && [ "$place" != "$biosboot" ] || fail "$place is not a partition that can be used."
+    [ "$(lsblk -nro NAME "$place" | wc -l)" = 1 ] || fail "$place is in use by a volume group or an encrypted disk."
+    why=$(trouble_part); [ -z "$why" ] || fail "$why."
+    size=$(blockdev --getsize64 "$place") ;;
+  *) fail "Unknown way to install: $mode" ;;
+esac
+[ "$size" -ge $LEAST ] || fail "There is too little room. Pipit needs 8 GB."
+own=${O[size]:-}; files=${O[home]:-}
+[[ $own =~ ^[0-9]*$ ]] || fail "The size is not valid."
+if [ $mode = part ]; then own=; [ "$files" != rest ] || fail "Only free space and whole disks can be divided."; fi
+if [ -n "$own" ]; then
+  [ $((own * 1048576)) -ge $LEAST ] || fail "Pipit needs 8 GB."
+  room=$size; [ $mode != disk ] || room=$((size - 520 * 1048576))
+  [ $((own * 1048576)) -le $room ] || own=
+fi
+if [ "$files" = rest ]; then
+  [ -n "$own" ] && [ $((size - own * 1048576 - 520 * 1048576)) -ge $MIN ] || fail "Too little room is left for the partition with your files."
+  if [ $mode = free ] && [ "$table" = dos ] && [ "$(sfdisk -d "$disk" | awk -F'[ ,:=]+' '/^\/dev/ {n=$1; sub(/.*[^0-9]/, "", n); if (n < 5) c++} END {print c+0}')" -gt 2 ]; then
+    [ -n "$(sfdisk -d "$disk" | tr -d ' ' | awk -F'[=,]' -v s="$from" '/type=(5|f|85)(,|$)/ {if (s >= $2 && s < $2 + $4) print 1}')" ] || fail "The old partition table of this disk has no room for two more partitions."
+  fi
+elif [ -n "$files" ]; then
+  [ "$(lsblk -dno TYPE "$files" 2>/dev/null)" = part ] && usable_disk "/dev/$(lsblk -dno PKNAME "$files")" && [ "$files" != "$place" ] || fail "$files cannot be used for your files."
+  [ $mode != disk ] || [ "/dev/$(lsblk -dno PKNAME "$files")" != "$disk" ] || fail "The partition for your files is on the disk that would be erased."
+  [ "$(lsblk -dno FSTYPE "$files")" = ext4 ] || fail "The partition for your files must have the format ext4."
+fi
+[[ $user =~ ^[a-z][a-z0-9_-]{0,30}$ ]] || fail "The user name is not valid."
+[[ $host =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$ ]] || fail "The computer name is not valid."
+[[ $name != *[:,]* ]] || fail "The name cannot contain ':' or ','."
+[ -n "${O[password]:-}" ] || fail "A password is required."
+[[ $layout =~ ^[a-z]+$ && $variant =~ ^[a-z0-9_-]*$ ]] || fail "The keyboard layout is not valid."
+[[ $zone != *..* && -f /usr/share/zoneinfo/$zone ]] || fail "The time zone is not valid."
+mkdir -p $T
+cleanup() {
+  set +e
+  [ -n "${copier:-}" ] && kill "$copier" 2>/dev/null
+  for m in sys/firmware/efi/efivars sys proc dev/pts dev run home boot/efi; do mountpoint -q "$T/$m" && umount "$T/$m"; done
+  mountpoint -q $T && umount $T
+  rmdir $T 2>/dev/null
+}
+trap cleanup EXIT
+
+# ---- disk
+step 1 "Preparing the disk"
+freshesp=; freshfiles=
+MB=$((1048576 / ss))
+if [ $mode = disk ]; then
+  release "$disk"
+  wipefs -afq "$disk"
+  {
+    echo "label: gpt"
+    # Old-style BIOS computers load GRUB from here. ARM has no such firmware.
+    [ "$(uname -m)" = x86_64 ] && echo "size=1MiB, type=$BIOSBOOT, name=boot"
+    echo "size=512MiB, type=$ESP, name=EFI"
+    echo "${own:+size=${own}MiB, }type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name=Pipit"
+    [ "$files" != rest ] || echo "type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name=Files"
+  } | sfdisk -q --wipe always --wipe-partitions always "$disk" || fail "The disk could not be partitioned."
+  udevadm settle
+  mapfile -t parts < <(lsblk -nrpo NAME,TYPE "$disk" | awk '$2=="part"{print $1}' | sort -V)
+  if [ "$files" = rest ]; then files=${parts[-1]}; freshfiles=1; unset 'parts[-1]'; fi
+  root=${parts[-1]}; esp=${parts[-2]}; freshesp=1
+else
+  if [ -n "$uefi" ] && [ -n "$esp" ]; then  # the boot partition is shared, so look before anything is written
+    release "$esp"
+    mount -o ro "$esp" $T || fail "The EFI partition $esp cannot be read."
+    room=$(df -k --output=avail $T | tail -1); umount $T
+    [ "$room" -ge 12000 ] || fail "The EFI partition $esp is full. Pipit needs 12 MB there."
+  fi
+  if [ $mode = part ]; then
+    root=$place
+    release "$root"
+    wipefs -afq "$root"
+    number=$(cat "/sys/class/block/$(basename "$root")/partition")
+    [ "$table" = gpt ] && type=0FC63DAF-8483-4772-8E79-3D69D8477DE4 || type=83
+    sfdisk -q --part-type "$disk" "$number" $type || true
+  else
+    # New partitions are only ever added; those that exist keep their place and number
+    script=; at=$from; left=$count
+    divide() { mine=$left; [ -z "$own" ] || [ $((own * MB)) -ge "$left" ] || mine=$((own * MB)); rest=$((at + mine)); }
+    if [ "$table" = gpt ]; then
+      if [ -n "$uefi" ] && [ -z "$esp" ]; then script+="start=$at, size=$((512 * MB)), type=$ESP, name=EFI"$'\n'; newesp=$at; at=$((at + 512 * MB)); left=$((left - 512 * MB)); fi
+      if [ -z "$uefi" ] && [ -z "$biosboot" ]; then script+="start=$at, size=$MB, type=$BIOSBOOT, name=boot"$'\n'; at=$((at + MB)); left=$((left - MB)); fi
+      divide
+      script+="start=$at, size=$mine, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name=Pipit"
+      [ "$files" != rest ] || script+=$'\n'"start=$rest, size=$((left - mine)), type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name=Files"
+    else
+      # inside an extended partition each one needs a megabyte for its own table
+      at=$((at + MB)); left=$((left - MB)); divide; script="start=$at, size=$mine, type=83"
+      [ "$files" != rest ] || script+=$'\n'"start=$((rest + MB)), size=$((left - mine - MB)), type=83"
+    fi
+    sfdisk -d "$disk" > /run/perch-install/partitions-before
+    echo "$script" | sfdisk -q --append --no-reread --wipe never --wipe-partitions always "$disk" || fail "The new partition could not be made. Nothing else on the disk was changed."
+    partprobe "$disk" 2>/dev/null || partx -u "$disk" 2>/dev/null || true
+    udevadm settle
+    root=$(found_at "$at"); [ -b "$root" ] || fail "The new partition did not appear."
+    if [ -n "${newesp:-}" ]; then esp=$(found_at "$newesp"); [ -b "$esp" ] || fail "The boot partition did not appear."; freshesp=1; fi
+    if [ "$files" = rest ]; then
+      [ "$table" = gpt ] || rest=$((rest + MB))
+      files=$(found_at "$rest"); [ -b "$files" ] || fail "The partition for your files did not appear."; freshfiles=1
+    fi
+  fi
+fi
+[ $mode = disk ] || [ -n "$uefi" ] || esp=   # an old-style start leaves the other system's EFI partition alone
+if [ -n "$freshesp" ]; then mkfs.vfat -F 32 -n PIPIT-BOOT "$esp" >/dev/null || fail "The boot partition could not be formatted."; fi
+mkfs.ext4 -qF -L pipit "$root" || fail "The disk could not be formatted."
+[ -z "$freshfiles" ] || { wipefs -afq "$files"; mkfs.ext4 -qF -m 0 -L files "$files" || fail "The partition for your files could not be formatted."; }
+udevadm settle
+mount "$root" $T
+mkdir -p $T/boot/efi
+
+# ---- files
+step 5 "Copying files"
+total=$(du -skx $SRC | cut -f1)
+cp -ax $SRC/. $T/ &
+copier=$!
+while kill -0 $copier 2>/dev/null; do
+  used=$(df -k --output=used $T | tail -1)
+  p=$((5 + used * 65 / total)); [ $p -gt 70 ] && p=70
+  step $p "Copying files"
+  sleep 1
+done
+wait $copier || fail "Copying files failed. The disk may be damaged or too small."
+copier=
+version=$(ls $T/lib/modules | sort -V | tail -1)
+cp $MEDIUM/live/vmlinuz "$T/boot/vmlinuz-$version"
+[ -z "$esp" ] || mount "$esp" $T/boot/efi
+
+# ---- settings
+step 72 "Setting up your account"
+cat > $T/etc/fstab <<F
+UUID=$(blkid -s UUID -o value "$root") /         ext4 errors=remount-ro 0 1
+F
+[ -z "$esp" ] || echo "UUID=$(blkid -s UUID -o value "$esp")  /boot/efi vfat umask=0077        0 1" >> $T/etc/fstab
+[ -z "$files" ] || echo "UUID=$(blkid -s UUID -o value "$files") /home     ext4 defaults          0 2" >> $T/etc/fstab
+echo "$host" > $T/etc/hostname
+printf '127.0.0.1\tlocalhost\n127.0.1.1\t%s\n::1\t\tlocalhost ip6-localhost ip6-loopback\n' "$host" > $T/etc/hosts
+ln -sf "/usr/share/zoneinfo/$zone" $T/etc/localtime; echo "$zone" > $T/etc/timezone
+printf 'XKBMODEL="pc105"\nXKBLAYOUT="%s"\nXKBVARIANT="%s"\nXKBOPTIONS=""\n' "$layout" "$variant" > $T/etc/default/keyboard
+: > $T/etc/machine-id
+# Everything that makes the live session open to anyone
+rm -f $T/etc/sudoers.d/pipit-live $T/etc/polkit-1/rules.d/50-pipit-live.rules $T/usr/share/applications/perch-install.desktop
+cp $T/usr/share/perch/greetd-installed.toml $T/etc/greetd/config.toml
+cat > $T/etc/default/grub <<'G'
+GRUB_DEFAULT=0
+GRUB_TIMEOUT=2
+GRUB_DISTRIBUTOR=Pipit
+GRUB_CMDLINE_LINUX_DEFAULT="quiet loglevel=3 vt.global_cursor_default=0"
+GRUB_CMDLINE_LINUX=""
+GRUB_DISABLE_OS_PROBER=true
+GRUB_TERMINAL=console
+G
+# Beside another system, the menu offers both and waits a little longer
+[ $mode = disk ] || sed -i 's/^GRUB_TIMEOUT=.*/GRUB_TIMEOUT=5/; s/^GRUB_DISABLE_OS_PROBER=.*/GRUB_DISABLE_OS_PROBER=false/' $T/etc/default/grub
+
+for m in dev dev/pts proc sys run; do mount --bind /$m $T/$m; done
+[ -d /sys/firmware/efi/efivars ] && mount --bind /sys/firmware/efi/efivars $T/sys/firmware/efi/efivars || true
+in_target() { chroot $T /usr/bin/env -i PATH=$PATH LC_ALL=C.UTF-8 DEBIAN_FRONTEND=noninteractive "$@"; }
+
+in_target userdel -r pipit >/dev/null 2>&1 || in_target userdel pipit
+if [ -n "$files" ]; then release "$files"; mount "$files" $T/home || fail "The partition for your files cannot be used."; fi  # only now, so nothing old in it was touched
+kept=; [ -d "$T/home/$user" ] && kept=1
+groups=
+for g in sudo audio video input netdev plugdev render systemd-journal lpadmin scanner bluetooth; do in_target getent group $g >/dev/null && groups+="${groups:+,}$g"; done
+in_target useradd -m -s /bin/bash -c "$name" -G "$groups" "$user"
+[ -z "$kept" ] || in_target chown -R "$user:$user" "/home/$user"   # files from an earlier system
+printf '%s:%s\n' "$user" "${O[password]}" | in_target chpasswd || fail "The password was not accepted."
+unset 'O[password]'
+in_target passwd -l root >/dev/null
+[ "$(in_target passwd -S "$user" | cut -d' ' -f2)" = P ] || fail "The password could not be set."
+if [ "$layout" != us ] || [ -n "$variant" ]; then
+  in_target install -d -o "$user" -g "$user" "/home/$user/.config" "/home/$user/.config/perch"
+  sed -i '/^keyboard=/d' "$T/home/$user/.config/perch/perch.conf" 2>/dev/null || true
+  echo "keyboard=$layout${variant:+:$variant}" >> "$T/home/$user/.config/perch/perch.conf"
+  in_target chown "$user:$user" "/home/$user/.config/perch/perch.conf"
+fi
+
+step 78 "Preparing the first start"
+in_target dpkg --purge live-boot live-boot-initramfs-tools >/dev/null 2>&1 || fail "The live system could not be removed."
+in_target systemctl enable apt-daily.timer apt-daily-upgrade.timer fstrim.timer e2scrub_all.timer dpkg-db-backup.timer >/dev/null 2>&1 || true
+rm -f $T/boot/initrd.img-*
+in_target update-initramfs -c -k "$version" >/dev/null 2>&1 || fail "The boot files could not be created."
+
+# The networks joined during the installation are known afterwards too
+if ls /etc/NetworkManager/system-connections/*.nmconnection >/dev/null 2>&1; then cp -a /etc/NetworkManager/system-connections/*.nmconnection $T/etc/NetworkManager/system-connections/; fi
+
+# ---- Firefox. Nothing here may spoil the installation
+get_firefox() {
+  step 84 "Downloading Firefox"
+  curl -sfI -m 15 -o /dev/null https://packages.mozilla.org/apt/dists/mozilla/Release || return 1
+  cp -L /etc/resolv.conf $T/etc/resolv.conf || return 1
+  local patience="-o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=2 -o APT::Install-Recommends=false"
+  timeout 600 chroot $T /usr/bin/env -i PATH=$PATH LC_ALL=C.UTF-8 apt-get $patience -qq update || true  # one source out of reach is no reason to give up
+  timeout 1800 chroot $T /usr/bin/env -i PATH=$PATH LC_ALL=C.UTF-8 apt-get $patience -y -o APT::Status-Fd=1 --download-only install firefox | while IFS=: read -r kind _ percent _; do
+    [ "$kind" != dlstatus ] || step $((84 + ${percent%%.*} * 5 / 100)) "Downloading Firefox"
+  done || return 1
+  step 90 "Installing Firefox"
+  in_target apt-get $patience -y --no-download install firefox || { in_target dpkg --configure -a; return 1; }
+}
+rm -f /run/perch-install/firefox
+if [ "${O[firefox]:-}" = 1 ]; then
+  if get_firefox; then touch /run/perch-install/firefox; else echo "Firefox was not installed. It is fetched at its first start."; fi
+  in_target apt-get clean || true
+  rm -f $T/etc/resolv.conf
+fi
+
+# ---- boot loader
+step 92 "Installing the boot loader"
+# Alone on the disk, Pipit starts on both kinds of firmware. Beside another system it adds only what this computer uses.
+if [ "$(uname -m)" = x86_64 ]; then
+  if [ $mode = disk ] || [ -z "$uefi" ]; then in_target grub-install --target=i386-pc "$disk" || [ -n "$uefi" ] || fail "The boot loader could not be installed."; fi
+  efi=x86_64-efi
+else efi=arm64-efi; fi
+# Debian's signed GRUB looks for its settings in EFI/debian, so the entry must carry that name.
+# The copy in EFI/BOOT starts computers whose firmware forgets its boot entries, unless another system keeps its own there.
+extra=--force-extra-removable
+[ -n "$freshesp" ] || [ -z "$(find $T/boot/efi -ipath '*/efi/boot/boot*.efi' 2>/dev/null)" ] || extra=
+grub() { in_target grub-install --target=$efi --efi-directory=/boot/efi --bootloader-id=debian --uefi-secure-boot $extra "$@"; }
+if [ -n "$uefi" ]; then grub || grub --no-nvram || fail "The boot loader could not be installed."
+elif [ $mode = disk ]; then grub --no-nvram || fail "The boot loader could not be installed."; fi
+in_target update-grub || fail "The boot menu could not be created."
+
+step 97 "Finishing"
+sync
+cleanup
+trap - EXIT
+step 100 "Done"
