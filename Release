@@ -1,0 +1,18 @@
+Architectures: amd64 arm64
+Codename: trixie
+Date: Wed, 30 Dec 2026 23:32:51 +0000
+Label: Pipit
+Origin: Pipit
+Suite: stable
+MD5Sum:
+ 57451087fab8536f86cfb3cb5485c3e8             3623 Packages
+ 75401d5a243024f1f35ff95db2dc7548             1504 Packages.gz
+SHA1:
+ 1eaaa025a582d402209c87a2b5e61ca06542d58f             3623 Packages
+ a0c8a9e42ec215756dfcfca9d8ab5ed5ed92662a             1504 Packages.gz
+SHA256:
+ 7677482f094bb453c1a47717d09da98cb26b52e8688900a34278bc4356962d3d             3623 Packages
+ 2f887cd88c8969f28dd0cf95acce9d84366016f2696855080ef374f18691b641             1504 Packages.gz
+SHA512:
+ bad24f367bdb5d9b4f1b9bf94485667e3014dcbe98e7d0614e5ad3bb6f73f5a601845a7c3758c51195483ed5d88bc3aaf39bbed01f1431d782eb5469dc4ef70e             3623 Packages
+ 88c01aeca47eb218b03891d78b86684f513e7bbf91ea353ab137a58bfd5b8827c46e94a8ce89582adb61efdeb9ad4601502191a6ca537b6bbe82331aa209fb39             1504 Packages.gz
