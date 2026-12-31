@@ -183,7 +183,9 @@ class Ringer {
     for (size_t i = 0; i < timers.size(); i++) if (timers[i].due && timers[i].due <= now) {
       Notice n;
       n.app = "perch-clock"; n.title = timers[i].label.empty() ? "Time is up" : timers[i].label; n.text = "The timer for " + span(timers[i].length) + " has ended"; n.ring = now - timers[i].due < 900;
-      if (n.ring) n.actions = {{"stop", "Stop"}}; else n.text += " at " + agenda::clockText(timers[i].due);
+      if (timers[i].left < 0) n.text = "Snoozed until " + agenda::clockText(timers[i].due);
+      if (n.ring) n.actions = {{"stop", "Stop"}}; else if (timers[i].left >= 0) n.text += " at " + agenda::clockText(timers[i].due);
+      if (n.ring && timers[i].left < 0) n.actions.insert(n.actions.begin(), {"snooze", "Snooze"});
       due.push_back(n);
       timers.erase(timers.begin() + long(i--));
       changedTimers = true;
@@ -223,7 +225,7 @@ class Ringer {
     add(s / 3600, "hour"); add(s / 60 % 60, "minute"); add(s % 60, "second");
     return o;
   }
-  void snooze(const string& label) { auto v = agenda::timers(); v.push_back({agenda::freeId(v), time(nullptr) + 540, 540, 540, label}); agenda::save(v); }
+  void snooze(const string& label) { auto v = agenda::timers(); v.push_back({agenda::freeId(v), time(nullptr) + 540, -1, 540, label}); agenda::save(v); }
   vector<agenda::Event> events;
  private:
   time_t last = time(nullptr);

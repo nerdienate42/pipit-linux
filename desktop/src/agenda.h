@@ -29,7 +29,7 @@ inline void tellPanel() {  // so that it looks at once
 inline string clean(string s) { for (char& c : s) if ((unsigned char)c < 32) c = ' '; return s; }
 
 struct Alarm { int id = 0, minute = 420; unsigned days = 0; bool on = true; string label; };  // days: bit 0 is Monday, none at all means once
-struct Timer { int id = 0; time_t due = 0; int left = 0, length = 0; string label; };         // due is 0 while it is held
+struct Timer { int id = 0; time_t due = 0; int left = 0, length = 0; string label; };         // due is 0 while it is held; left is -1 for an alarm that snoozes
 
 inline vector<Alarm> alarms() {
   vector<Alarm> v;
