@@ -57,7 +57,7 @@ install(DIRECTORY ${CMAKE_BINARY_DIR}/sounds DESTINATION share/perch)
 install(DIRECTORY data/applications DESTINATION share)
 # Shown only as long as no program brings an entry of the same name
 install(DIRECTORY data/until-installed/ DESTINATION share/perch/applications)
-install(PROGRAMS data/lib/start-session data/lib/start-greeter data/lib/install-system data/lib/admin data/lib/netdrive data/lib/first-setup DESTINATION lib/perch)
+install(PROGRAMS data/lib/start-session data/lib/start-greeter data/lib/install-system data/lib/admin data/lib/netdrive data/lib/wakeat data/lib/first-setup DESTINATION lib/perch)
 install(FILES data/share/greetd-live.toml data/share/greetd-installed.toml DESTINATION share/perch)
 install(FILES data/pam/perch-lock DESTINATION /etc/pam.d)
 

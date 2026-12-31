@@ -97,7 +97,7 @@ build_pipit_base() {
   rm -rf "$WORK/sdk/tmp/art"
   sed -i "s/@VERSION@/$VERSION/g; s/@DEPENDS@/$(list image/base.depends | sed 's/,/, /g')/" "$P/DEBIAN/control" "$P/usr/lib/os-release"
   (cd "$P" && find etc -type f | sed 's|^|/|' > DEBIAN/conffiles)
-  chmod -R u=rwX,go=rX "$P"
+  chmod -R u=rwX,go=rX "$P"; chmod 0440 "$P"/etc/sudoers.d/*
   dpkg-deb --root-owner-group -b "$P" "$WORK/sdk/build/pipit-base_${VERSION}_all.deb" >/dev/null
   rm -rf "$P"
 }

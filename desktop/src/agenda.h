@@ -71,6 +71,13 @@ inline time_t next(const Alarm& a, time_t after) {
   }
   return 0;
 }
+inline time_t nextRing(time_t now) {  // the next alarm or timer, or 0
+  time_t soon = 0;
+  auto take = [&](time_t t) { if (t > now && (!soon || t < soon)) soon = t; };
+  for (auto& a : alarms()) take(next(a, now));
+  for (auto& t : timers()) take(t.due);
+  return soon;
+}
 inline string clockText(time_t t) {
   char b[32];
   tm r = local(t);

@@ -1,5 +1,6 @@
 // perch-session: prepares the X session, starts and supervises the desktop, and locks the screen.
 //   --lock, --saver, --restart, --logout, --reboot, --poweroff talk to the running session.
+#include "agenda.h"
 #include "input.h"
 #include "power.h"
 #include "screens.h"
@@ -59,7 +60,12 @@ int inhibit(const char* what, const char* why, const char* how) {
   sd_bus_message_unref(r);
   return kept;
 }
-void allowSleep() { if (inhibitor >= 0) close(inhibitor); inhibitor = -1; }
+bool arming = false, allowed = false;  // the clock is being set for the next alarm; the computer may sleep once it is
+void allowSleep() {
+  if (arming) { allowed = true; return; }
+  if (inhibitor >= 0) close(inhibitor);
+  inhibitor = -1;
+}
 void delaySleep() {  // logind waits for us before the computer sleeps, so the lock is up before the picture is gone
   if (!bus || inhibitor >= 0) return;
   inhibitor = inhibit("sleep", "Locks the screen", "delay");
@@ -84,12 +90,78 @@ void startSaver() {
 void checkPassword(std::function<void()> then = nullptr) {
   perch::hasPassword([then](bool yes) { hasPassword = yes; if (then) then(); });
 }
+
+// ---- alarms and timers wake the computer: before it sleeps, the hardware clock is set to the next one
+
+time_t wakeFor = 0;
+int lastWait = 0, watching = 0, lidQuiet = -1;
+void setWake() {
+  time_t at = time(nullptr), t = config::get("wakealarm", "on") == "on" ? agenda::nextRing(at) : 0;
+  wakeFor = 0;
+  if (!t) return;
+  arming = true; allowed = false;
+  // A little early, as waking takes a moment. Not at once, or it would ring while the computer still falls asleep, and be lost
+  long s = std::max<long>(20, long(t - at) - 8);
+  app.exec({"sudo", "-n", "/usr/lib/perch/wakeat", std::to_string(s)}, [at](string out, int st) {
+    long n = atol(out.c_str());
+    if (!st && n > 0) wakeFor = at + n; else fprintf(stderr, "perch-session: this computer cannot wake for an alarm\n");
+    if (!arming) return;
+    arming = false;
+    if (allowed) allowSleep();
+  });
+}
+bool rings() {
+  Atom t; int f; unsigned long n = 0, left; unsigned char* d = nullptr;
+  XGetWindowProperty(app.dpy, app.root, app.atom("_PERCH_RINGING"), 0, 1, False, AnyPropertyType, &t, &f, &n, &left, &d);
+  if (d) XFree(d);
+  return n > 0;
+}
+void endWatch() {
+  if (watching) app.cancel(watching);
+  if (lidQuiet >= 0) close(lidQuiet);
+  watching = 0; lidQuiet = -1;
+}
+void woken() {
+  agenda::tellPanel();  // time has passed, which its timers do not know
+  if (!wakeFor) return;
+  time_t off = time(nullptr) - wakeFor;
+  wakeFor = 0;
+  app.exec({"sudo", "-n", "/usr/lib/perch/wakeat", "0"});
+  if (off < -5 || off > 60) return;  // somebody was earlier
+  XResetScreenSaver(app.dpy);
+  DPMSForceLevel(app.dpy, DPMSModeOn);
+  XFlush(app.dpy);
+  // With a closed lid it would sleep again at once. When it has rung and nobody came, it goes back to sleep
+  lidQuiet = inhibit("handle-lid-switch", "An alarm rings", "block");
+  static time_t began, since, silent;
+  static bool before;
+  began = since = time(nullptr); silent = 0; before = false;
+  watching = app.timer(3000, [] {
+    time_t now = time(nullptr);
+    if (rings()) { if (!before) since = now; before = true; silent = 0; return; }
+    if (!before && !silent && now - began < 90) return;
+    if (!silent) silent = now;
+    before = false;
+    if (lidQuiet >= 0) { close(lidQuiet); lidQuiet = -1; }
+    if (now - silent < 120) return;
+    time_t next = agenda::nextRing(now);
+    if (next && next - now < 90) return;
+    XScreenSaverInfo i{};
+    bool known = XScreenSaverQueryInfo(app.dpy, app.root, &i);
+    long rest = known ? long(i.idle / 1000) : 0;
+    bool nobody = rest >= 115 && ((locked && locker) || rest >= long(now - since) - 2);
+    app.later([nobody] { endWatch(); if (nobody) launch({"systemctl", "suspend"}); });
+  }, true);
+}
 int onSleep(sd_bus_message* m, void*, sd_bus_error*) {
   int going = 0;
   sd_bus_message_read(m, "b", &going);
-  if (!going) { delaySleep(); return 0; }
+  if (lastWait) app.cancel(lastWait), lastWait = 0;  // it would let go of the next one
+  if (!going) { arming = false; delaySleep(); woken(); return 0; }
+  endWatch();
+  setWake();
   checkPassword([] { lock(); });
-  app.timer(3000, allowSleep);
+  lastWait = app.timer(3000, [] { lastWait = 0; arming = false; allowSleep(); });
   return 0;
 }
 int onLock(sd_bus_message*, void*, sd_bus_error*) { checkPassword([] { lock(); }); return 0; }

@@ -1,0 +1,2 @@
+# Alarms wake a sleeping computer: the program takes a number of seconds, and nothing else.
+ALL ALL=(root) NOPASSWD: /usr/lib/perch/wakeat

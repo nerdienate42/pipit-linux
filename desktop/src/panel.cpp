@@ -9,6 +9,7 @@
 #include "sounds.h"
 #include <chrono>
 #include <X11/Xatom.h>
+#include <X11/extensions/dpms.h>
 #include <X11/extensions/shape.h>
 #include <algorithm>
 #include <cmath>
@@ -977,7 +978,8 @@ int main() {
   loadVector = [](const string& path, int size) { return loadPicture(path, size); };
   Banner banner;
   bar.news.opens = [&] { for (auto& k : banner.cards) if (!k.what.ring) k.leaving = true; banner.redraw(); };
-  int ringing = 0;
+  int ringing = 0, ticking = 0;
+  std::function<void()> tick;  // every minute, and when the computer has slept
   notices.arrived = [&](const Notice& n, bool known) {
     const Task* f = state.front();
     bool hush = !n.ring && n.urgency < 2 && (quietNow() || (f && f->full));  // nothing in front of a film
@@ -986,12 +988,33 @@ int main() {
     if (!known && !bar.news.visible && !n.passing && !n.ring) unread++;
   };
   notices.gone = [&](unsigned id) { banner.leave(id); };
-  notices.changed = [&] { bar.redraw(); if (bar.news.visible) bar.news.refit(); if (notices.list.empty()) unread = 0; };
+  // The lock screen covers the cards, so it shows what rings itself
+  auto sayRing = [] {
+    static string said = "?";
+    string s;
+    for (auto& n : notices.list) if (n.ring) {
+      bool later = false;
+      for (auto& a : n.actions) later |= a.first == "snooze";
+      s = std::to_string(n.id) + "\n" + (later ? "1" : "0") + "\n" + agenda::clean(n.title) + "\n" + agenda::clean(n.text);
+      break;
+    }
+    if (s == said) return;
+    said = s;
+    Atom p = app.atom("_PERCH_RINGING");
+    if (s.empty()) XDeleteProperty(app.dpy, app.root, p);
+    else XChangeProperty(app.dpy, app.root, p, app.atom("UTF8_STRING"), 8, PropModeReplace, (unsigned char*)s.data(), int(s.size()));
+    XFlush(app.dpy);
+  };
+  sayRing();
+  notices.changed = [&, sayRing] { sayRing(); bar.redraw(); if (bar.news.visible) bar.news.refit(); if (notices.list.empty()) unread = 0; };
   ringer.tell = [&](const Notice& n) {
     unsigned id = notices.add(n, 0);
     if (!n.ring) return;
     auto left = std::make_shared<int>(100);  // about four minutes, then nobody is there
     chime("alarm", true);
+    XResetScreenSaver(app.dpy);
+    DPMSForceLevel(app.dpy, DPMSModeOn);
+    XFlush(app.dpy);
     if (!ringing) ringing = app.timer(2400, [&, left] {
       bool any = false;
       for (auto& k : notices.list) any |= k.ring;
@@ -1073,7 +1096,10 @@ int main() {
     if (e.type == ClientMessage && e.xclient.message_type == app.atom("_PERCH_PANEL")) {
       if (Atom(e.xclient.data.l[0]) == app.atom("MENU")) pad.toggle_();
       else if (Atom(e.xclient.data.l[0]) == app.atom("NEWS")) bar.toggle_(&bar.news);
-      else if (Atom(e.xclient.data.l[0]) == app.atom("AGENDA")) { ringer.check(); if (bar.calendar.visible) bar.calendar.refit(); }
+      else if (Atom(e.xclient.data.l[0]) == app.atom("AGENDA")) { tick(); if (bar.calendar.visible) bar.calendar.refit(); }
+      else if (Atom a = Atom(e.xclient.data.l[0]); a == app.atom("RING_STOP") || a == app.atom("RING_SNOOZE")) {
+        for (auto& n : notices.list) if (n.ring && long(n.id) == e.xclient.data.l[1]) { Notice m = n; answerNotice(m, a == app.atom("RING_STOP") ? "stop" : "snooze"); break; }
+      }
       else { repoll(); resound(); }
       return true;
     }
@@ -1091,7 +1117,7 @@ int main() {
     if (long n = apps(); n != a && !pad.visible) { a = n; state.apps = installedApps(); refresh(); }
   }, true);
   // Tick on the minute
-  std::function<void()> tick = [&] { bar.redraw(); dock.redraw(); if (pad.visible) pad.redraw(); ringer.check(); app.timer(int(60 - time(nullptr) % 60) * 1000 + 50, tick); };
+  tick = [&] { bar.redraw(); dock.redraw(); if (pad.visible) pad.redraw(); ringer.check(); if (ticking) app.cancel(ticking); ticking = app.timer(int(60 - time(nullptr) % 60) * 1000 + 50, [&] { ticking = 0; tick(); }); };
   tick();
   return app.run();
 }

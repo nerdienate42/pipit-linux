@@ -57,6 +57,7 @@ class LoginView : public View {
   // Buttons along the bottom edge: icon, label, action
   struct Foot { string icon, label; std::function<void()> action; };
   virtual vector<Foot> feet() { return {}; }
+  virtual void between(Canvas&, double, double, double) {}  // clock and account picture: middle, top, bottom
   virtual void extra(Canvas&, double, double) {}  // below the password field
 
   void paint(Canvas& c) override {
@@ -102,6 +103,7 @@ class LoginView : public View {
 
     double y = sy + sh * 0.60;
     Rect av{mid - 36, y - 20, 72, 72};
+    between(c, mid, sy + sh * 0.10 + 28 + big * 1.2, av.y);
     c.gradient(av, 36, rgb(0xFFFFFF, 0.42), rgb(0xFFFFFF, 0.20));
     c.stroke(av, rgb(0xFFFFFF, 0.5), 36, 1);
     string name = askName ? "" : fullName.empty() ? user : fullName;

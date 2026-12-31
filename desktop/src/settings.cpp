@@ -651,6 +651,13 @@ class Settings : public View {
     };
     if (hasLid) { act("Closing the lid", "lid", "sleep", {{"sleep", "Sleep"}, {"lock", "Lock"}, {"none", "Nothing"}}); rowLine(c, {r.x, y, W, R}); y += R; }
     act("The power button", "powerkey", "off", {{"sleep", "Sleep"}, {"lock", "Lock"}, {"off", "Shut Down"}, {"none", "Nothing"}});
+    if (Power::canSleep()) {
+      y = heading(c, r.x, y + R + 16, "Alarms");
+      card(c, {r.x, y, W, R});
+      bool on = config::get("wakealarm", "on") == "on";
+      c.text("Alarms and timers wake the computer from sleep", {r.x + 16, y, W - 90, R}, t.ink);
+      toggle(c, {r.x + W - 58, y, 42, R}, on, [on] { config::set("wakealarm", on ? "off" : "on"); });
+    }
     y += R + 4;
     c.text(Power::canSleep() ? "The screensaver is under Appearance." : "This computer, or virtual machine, cannot sleep. The screensaver is under Appearance.", {r.x + 4, y, W, 24}, t.dim, {12});
     y += 34;

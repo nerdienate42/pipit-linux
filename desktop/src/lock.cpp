@@ -71,8 +71,9 @@ class Lock : public LoginView {
     bool active = saving || over > 0;
     if (active && !screenOff()) redraw();
     app.timer(!active ? 1000 : screenOff() ? 2000 : saving && over == 1 ? 40 : 15, [this] { play(); });
+    if (time_t m = time(nullptr) / 60; m != minute) { minute = m; redraw(); }  // also when the computer has slept
     int minutes = config::getInt("saverafter", 5);
-    if (!saving && secure && !busy && minutes > 0 && now() - touched > minutes * 60000LL) {
+    if (!saving && ringTitle.empty() && secure && !busy && minutes > 0 && now() - touched > minutes * 60000LL) {
       saving = true; began = now();
       password.set("");
       settle();
@@ -84,6 +85,51 @@ class Lock : public LoginView {
     unsigned m;
     XQueryPointer(app.dpy, app.root, &r, &c, &fromX, &fromY, &x, &y, &m);
     XFixesHideCursor(app.dpy, app.root);
+  }
+  // An alarm: the panel says what rings. It can be stopped without the password
+  long ringId = 0;
+  bool ringLater = false;
+  time_t minute = 0;
+  string ringTitle, ringText;
+  void readRing() {
+    Atom t; int f; unsigned long n = 0, left; unsigned char* d = nullptr;
+    string s;
+    if (XGetWindowProperty(app.dpy, app.root, app.atom("_PERCH_RINGING"), 0, 1024, False, AnyPropertyType, &t, &f, &n, &left, &d) == Success && d) { if (f == 8) s.assign((char*)d, n); XFree(d); }
+    auto l = split(s + "\n\n\n\n", '\n');
+    ringId = atol(l[0].c_str()); ringLater = l[1] == "1"; ringTitle = !s.empty() && l[2].empty() ? "Alarm" : l[2]; ringText = l[3];
+    if (!ringTitle.empty()) {
+      touched = now();
+      if (saving) { saving = false; XFixesShowCursor(app.dpy, app.root); if (!secure) return app.quit(3); }
+    }
+    redraw();
+  }
+  void answerRing(const char* how) {
+    XEvent e{};
+    e.xclient.type = ClientMessage; e.xclient.window = app.root; e.xclient.format = 32;
+    e.xclient.message_type = app.atom("_PERCH_PANEL");
+    e.xclient.data.l[0] = long(app.atom(how)); e.xclient.data.l[1] = ringId;
+    XSendEvent(app.dpy, app.root, False, StructureNotifyMask, &e);
+    XFlush(app.dpy);
+  }
+  void between(Canvas& c, double mid, double top, double bottom) override {
+    if (ringTitle.empty()) return;
+    Color white = rgb(0xFFFFFF);
+    Rect r{mid - 170, (top + bottom) / 2 - 56, 340, 112};
+    c.fill(r, rgb(0xFFFFFF, 0.20), 20);
+    c.stroke(r, rgb(0xFFFFFF, 0.40), 20);
+    c.icon("bell", {r.x + 20, r.y + 18, 28, 28}, white);
+    c.text(ringTitle, {r.x + 62, r.y + 12, r.w - 78, 22}, white, {15, true});
+    c.text(ringText, {r.x + 62, r.y + 33, r.w - 78, 20}, rgb(0xFFFFFF, 0.85), {12.5});
+    double bw = ringLater ? (r.w - 42) / 2 : r.w - 32, x = r.x + 16;
+    auto one = [&](const char* label, const char* how, double strong) {
+      Rect b{x, r.y + r.h - 48, bw, 34};
+      c.fill(b, rgb(0xFFFFFF, hovering(b) ? strong + 0.12 : strong), 17);
+      c.text(label, b, strong > 0.5 ? rgb(0x1C2340) : white, {13.5, true, false, false, 0});
+      zone(c, b, [this, how](const Mouse& m) { if (m.button == 1) answerRing(how); });
+      x += bw + 10;
+    };
+    if (ringLater) one("Snooze", "RING_SNOOZE", 0.22);
+    one("Stop", "RING_STOP", 0.84);
   }
   // Whether an event only wakes the screen and is not meant for the password field
   bool wakes(XEvent& e) {
@@ -176,8 +222,10 @@ int main(int argc, char** argv) {
     if (XGetWindowProperty(app.dpy, app.root, order, 0, 1, False, XA_CARDINAL, &t, &f, &n, &left, &d) == Success && d) { if (n) l.lockNow(); XFree(d); }
   };
   obey();
+  l.readRing();
   app.filter = [&](XEvent& e) {
     if (l.wakes(e)) return true;
+    if (e.type == PropertyNotify && e.xproperty.atom == app.atom("_PERCH_RINGING")) { l.readRing(); return true; }
     if (e.type == PropertyNotify && e.xproperty.atom == order) { obey(); return true; }
     if (e.type == ConfigureNotify && e.xconfigure.window == app.root) { l.cover(); return true; }
     if (e.type == MapNotify && e.xmap.window != l.xid) { XRaiseWindow(app.dpy, l.xid); return true; }

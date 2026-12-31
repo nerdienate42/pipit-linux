@@ -213,6 +213,7 @@ class Ringer {
     // The minute is looked at anyway; anything in between gets a timer of its own
     time_t soon = 0;
     for (auto& t : timers) if (t.due && (!soon || t.due < soon)) soon = t.due;
+    for (auto& a : alarms) if (time_t t = agenda::next(a, now); t && (!soon || t < soon)) soon = t;
     if (extra) app.cancel(extra), extra = 0;
     if (soon && soon - now < 62) extra = app.timer(int(std::max<time_t>(0, soon - now)) * 1000 + 20, [this] { extra = 0; check(); });
   }
