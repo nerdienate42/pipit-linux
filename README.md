@@ -60,7 +60,7 @@ The installed system:
 - is **not encrypted**: the password keeps people out of the running system, but someone who takes the disk out,
   or starts the machine from another stick, can read the files
 
-## Keys
+## Keyboard Shortcuts
 
 | Keys | Action |
 |---|---|
@@ -88,7 +88,7 @@ From Debian: kernel, systemd, the Xorg display server, cairo and pango (drawing 
 greetd and PAM (checking passwords), Mesa, poppler (reading PDF), mpv and FFmpeg (decoding films and music),
 CUPS and SANE (printing and scanning), BlueZ, ufw, NetworkManager, PipeWire, fonts, firmware.
 
-## Build
+## Build It Yourself
 
 On Debian 13 amd64, as root, with about 6 GB free in `/var/tmp` for each architecture:
 
