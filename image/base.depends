@@ -7,6 +7,8 @@ b43-fwcutter bzip2 wget pciutils usbmuxd
 wireguard-tools network-manager-openvpn
 # lists the speakers and microphones
 pulseaudio-utils
+# notifications from scripts and programs; network drives, also with the login of a domain
+libnotify-bin cifs-utils keyutils
 # the usual kernel settings: safer links and files, ping for everyone
 linux-sysctl-defaults
 plymouth initramfs-tools greetd curl network-manager wpasupplicant udisks2 polkitd sudo xinit xserver-xorg-core xserver-xorg-input-libinput

@@ -1,0 +1,114 @@
+#!/bin/bash
+# Folders on other computers (SMB: file servers of an Active Directory, NAS boxes, Samba). Every account may run
+# this through sudo without a password, so it does little and looks at every word it is given.
+#   netdrive shares SERVER              lists what the server offers
+#   netdrive mount SERVER SHARE [keep]  keep: remember it, and connect again at the next login
+#   netdrive unmount SERVER SHARE | forget SERVER SHARE | saved | reconnect | leave
+# shares and mount read four lines: user, domain, password, and the place of the Kerberos tickets. Without a user the
+# ticket counts, and without either the server is asked as a guest.
+set -u
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C.UTF-8
+die() { echo "$*"; exit 1; }
+[ "$(id -u)" = 0 ] || die "Run this with sudo."
+U=${SUDO_UID:-0} G=${SUDO_GID:-0}
+[[ $U =~ ^[0-9]+$ && $G =~ ^[0-9]+$ ]] && [ "$U" -ge 1000 ] || die "Only for people's accounts"
+umask 077
+
+server_ok() { [[ $1 =~ ^[A-Za-z0-9]([A-Za-z0-9.-]{0,250}[A-Za-z0-9])?$ ]] || die "That is not the name of a server"; }
+share_ok() {
+  local bad='[][:cntrl:]/\,"*?<>|:[]'
+  [ -n "$1" ] && [ ${#1} -le 80 ] && ! [[ $1 =~ $bad || $1 == .* || $1 == -* ]] || die "That is not the name of a share"
+}
+place() { printf '/run/netdrives/%s/%s on %s' "$U" "$2" "$1"; }
+entry() { printf '%s/%s' "$1" "$2" | sha256sum | cut -c1-24; }  # the name of the file that remembers it
+answer() {
+  IFS= read -r user; IFS= read -r domain; IFS= read -r pass; IFS= read -r tickets
+  [[ $user$domain != *[[:cntrl:],]* && $user != -* ]] || die "The user name is not valid"
+  # A person's own tickets, where the login or kinit puts them
+  [[ $tickets =~ ^(FILE:)?/tmp/krb5cc_${U}(_[A-Za-z0-9]+)?$ || $tickets =~ ^KEYRING:persistent:$U$ || $tickets =~ ^KCM:($U)?$ ]] || tickets=
+}
+reachable() { timeout 6 bash -c 'exec 3<>"/dev/tcp/$1/445"' - "$1" 2>/dev/null; }
+
+mount_it() {  # server, share. Says what went wrong
+  local at out code o="uid=$U,gid=$G,file_mode=0700,dir_mode=0700,nosuid,nodev,soft,iocharset=utf8,echo_interval=10"
+  at=$(place "$1" "$2")
+  ! mountpoint -q "$at" || return 0
+  install -d -m755 /run/netdrives; install -d -m711 "/run/netdrives/$U"   # root's, so that nobody can put a link in this place
+  reachable "$1" || { echo "$1 does not answer. Check the name, and whether this computer is in the right network"; return 1; }
+  [ -d "$at" ] || mkdir "$at" || return 1
+  if [ -n "$user" ]; then o+=",username=$user${domain:+,domain=$domain}"
+  elif [ -n "$tickets" ]; then o+=",sec=krb5,cruid=$U"
+  else o+=",guest"; fi
+  out=$(PASSWD=$pass KRB5CCNAME=$tickets mount.cifs "//$1/$2" "$at" -o "$o" 2>&1 </dev/null); code=$?
+  [ $code != 0 ] || return 0
+  rmdir "$at" 2>/dev/null
+  case $out in
+    *"error(13)"*) [ -n "$user" ] && echo "The user name or password is not right, or this account may not use “$2”" || echo "The server wants a user name and password" ;;
+    *"error(2)"*|*"error(6)"*) [ -z "$user" ] && [ -n "$tickets" ] && echo "There is no share “$2”, or the server did not take your login" || echo "There is no share “$2” on $1" ;;
+    *"error(126)"*|*"error(128)"*|*"error(127)"*) echo "Your login to the domain is not valid any more. Log out and in again, or give a user name" ;;
+    *"error(95)"*) echo "The server speaks only a version of the protocol that is too old and not safe" ;;
+    *"error(11"[0-3]")"*|*"error(101)"*) echo "$1 cannot be reached" ;;
+    *) echo "$out" | head -1 ;;
+  esac
+  return 1
+}
+kept() {  # calls $1 with server and share for each one that is remembered; user, domain and pass are set
+  local f server share
+  for f in "/etc/pipit/netdrives/$U"/*; do
+    [ -f "$f" ] || continue
+    { IFS= read -r server; IFS= read -r share; IFS= read -r user; IFS= read -r domain; IFS= read -r pass; } < "$f"
+    "$1" "$server" "$share"
+  done
+}
+
+case ${1:-} in
+shares)
+  server_ok "${2:-}"; answer
+  if [ ! -x /usr/bin/smbclient ]; then
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get -o DPkg::Lock::Timeout=120 -o Acquire::Retries=2 -qq update >/dev/null 2>&1
+    apt-get -o DPkg::Lock::Timeout=120 -o Acquire::Retries=2 -qq -y --no-install-recommends install smbclient >/dev/null 2>&1 || die "The program that lists shares could not be downloaded. Give the name of the share too, as in \\\\$2\\Documents"
+    apt-get clean
+  fi
+  reachable "$2" || die "$2 does not answer. Check the name, and whether this computer is in the right network"
+  export PASSWD=$pass
+  if [ -n "$user" ]; then out=$(timeout 30 smbclient -g -L "//$2" -U "${domain:+$domain\\}$user" 2>&1 </dev/null); code=$?
+  elif [ -n "$tickets" ]; then  # as the person whose tickets these are
+    out=$(KRB5CCNAME=$tickets HOME=/ timeout 30 setpriv --reuid "$U" --regid "$G" --clear-groups --inh-caps=-all smbclient -g -L "//$2" --use-kerberos=required 2>&1 </dev/null); code=$?
+  else out=$(timeout 30 smbclient -g -L "//$2" -N 2>&1 </dev/null); code=$?; fi
+  [ $code = 0 ] || case $out in
+    *LOGON_FAILURE*|*ACCESS_DENIED*|*WRONG_PASSWORD*) die "The user name or password is not right" ;;
+    *) die "$2 did not say what it offers" ;;
+  esac
+  grep '^Disk|' <<< "$out" | cut -d'|' -f2,3 | grep -v '^[^|]*\$|'; exit 0 ;;
+mount)
+  server_ok "${2:-}"; share_ok "${3:-}"; answer
+  mount_it "$2" "$3" || exit 1
+  if [ "${4:-}" = keep ]; then
+    install -d -m755 /etc/pipit; install -d -m700 /etc/pipit/netdrives "/etc/pipit/netdrives/$U"
+    printf '%s\n' "$2" "$3" "$user" "$domain" "$pass" > "/etc/pipit/netdrives/$U/$(entry "$2" "$3")"
+  fi
+  place "$2" "$3"; echo ;;
+unmount)
+  server_ok "${2:-}"; share_ok "${3:-}"; at=$(place "$2" "$3")
+  mountpoint -q "$at" || exit 0
+  umount "$at" 2>/dev/null || die "Something on it is still open"
+  rmdir "$at" 2>/dev/null; exit 0 ;;
+forget)
+  server_ok "${2:-}"; share_ok "${3:-}"; name=$(entry "$2" "$3")
+  [[ $name =~ ^[0-9a-f]{24}$ ]] || exit 1
+  [ ! -f "/etc/pipit/netdrives/$U/$name" ] || rm "/etc/pipit/netdrives/$U/$name" ;;
+saved) show() { printf '%s\t%s\n' "$1" "$2"; }; kept show ;;
+reconnect)
+  answer; mine=$tickets
+  try() { tickets=; [ -n "$user" ] || tickets=$mine; mount_it "$1" "$2" >/dev/null || left=1; }
+  for i in $([ "${2:-}" = once ] && echo 1 || seq 10); do  # the network may take a while after a login
+    left=0; kept try
+    [ $left = 1 ] || exit 0
+    [ "${2:-}" = once ] || sleep 5
+  done
+  exit 1 ;;
+leave)  # at the end of a session
+  for at in "/run/netdrives/$U"/*; do ! mountpoint -q "$at" || umount -l "$at"; done; exit 0 ;;
+*) sed -n '4,9s/^# \{0,1\}//p' "$0"; exit 2 ;;
+esac

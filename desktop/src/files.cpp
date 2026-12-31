@@ -1,5 +1,6 @@
 // perch-files: file manager.
 #include "dialog.h"
+#include "netdrives.h"
 #include "picture.h"
 #include <cerrno>
 #include <climits>
@@ -49,6 +50,7 @@ class Files : public View {
   bool working = false;
   vector<Volume> vols;
   Dialog dialog;
+  NetDrives net{this};
   TextField path;
   bool editingPath = false;
   int notify = -1, watchId = -1, refreshTimer = 0;
@@ -70,6 +72,7 @@ class Files : public View {
     });
     path.onEnter = [this] {
       string p = trim(path.text);
+      if (p.rfind("\\\\", 0) == 0 || p.rfind("smb://", 0) == 0) { endPath(); return net.ask(p); }
       if (p.rfind("~", 0) == 0) p = home() + p.substr(1);
       endPath();
       struct stat st;
@@ -77,7 +80,10 @@ class Files : public View {
     };
     go(start, false);
     volumes();
-    app.timer(4000, [this] { volumes(); }, true);
+    net.go = [this](string p) { go(p); };
+    net.changed = [this] { redraw(); };
+    net.read(true);
+    app.timer(4000, [this] { volumes(); net.read(); }, true);
     show();
   }
   string trashDir() const { return home() + "/.local/share/Trash"; }
@@ -361,7 +367,7 @@ class Files : public View {
   }
   void setView(bool icons) { grid = icons; config::set("filesview", icons ? "icons" : "list"); follow = true; redraw(); }
   vector<AppMenu> menus() override {
-    if (dialog.open) return {};
+    if (dialog.open || net.open) return {};
     bool any = !sel.empty(), one = sel.size() == 1, trash = inTrash();
     auto to = [this](const char* n, const string& p) { return MenuItem{n, [this, p] { go(p); }}; };
     return {
@@ -376,11 +382,11 @@ class Files : public View {
                 {"Sort by Date", [this] { sortBy = ByTime; descending = true; resort(); }, true, sortBy == ByTime}, {"", nullptr}, {"Show Hidden Files", [this] { hidden = !hidden; load(); }, true, hidden, "Ctrl H"}}},
       {"Go", {{"Back", [this] { goBack(); }, !back.empty(), false, "Alt Left"}, {"Forward", [this] { goForward(); }, !fwd.empty(), false, "Alt Right"}, {"Enclosing Folder", [this] { go(cwd + "/.."); }, cwd != "/", false, "Alt Up"}, {"", nullptr},
               to("Home", home()), to("Documents", home() + "/Documents"), to("Downloads", home() + "/Downloads"), to("Computer", "/"), {"", nullptr},
-              {"Go to Folder…", [this] { editingPath = true; path.set(cwd, true); focusField(&path); }, true, false, "Ctrl L"}}},
+              {"Go to Folder…", [this] { editingPath = true; path.set(cwd, true); focusField(&path); }, true, false, "Ctrl L"}, {"Connect to Server…", [this] { net.ask(); }, true, false, "Ctrl K"}}},
     };
   }
   bool key(const Key& k) override {
-    if (dialog.key(this, k)) return true;
+    if (dialog.key(this, k) || net.key(k)) return true;
     if (focus == &search) { if (k.sym == XK_Escape) { search.set(""); focusField(nullptr); load(); } return true; }
     if (editingPath) { if (k.sym == XK_Escape) endPath(); return true; }
     int across = grid ? cols : 1, page = grid ? cols * std::max(1, int(listRect.h / CellH)) : std::max(1, int(listRect.h / Row) - 1);
@@ -394,6 +400,7 @@ class Files : public View {
       else if (s == XK_l) { editingPath = true; path.set(cwd, true); focusField(&path); }
       else if (s == XK_n) { if (k.shift) newItem(true); else launch({"perch-files", cwd}); }
       else if (s == XK_f) focusField(&search);
+      else if (s == XK_k) net.ask();
       else if (s == XK_1 || s == XK_2) setView(s == XK_1);
       else if (s == XK_w) app.quit();
       else return false;
@@ -480,6 +487,24 @@ class Files : public View {
       if (!v.mount.empty()) { Volume copy = v; iconButton(c, {b.x + b.w - 28, b.y + 2, 26, 26}, "eject", [this, copy] { unmountVolume(copy); }); }
       y += 31;
     }
+    y += 10;
+    head("Network");
+    for (size_t i = 0; i < net.list.size(); i++) {
+      auto& d = net.list[i];
+      Rect b{r.x + 10, y, r.w - 21, 30};
+      bool on = !d.mount.empty();
+      sidebarItem(c, b, "server", d.busy ? "Connecting…" : d.share, on && (cwd == d.mount || cwd.rfind(d.mount + "/", 0) == 0), [this, i] { net.openDrive(i); });
+      if (on) iconButton(c, {b.x + b.w - 28, b.y + 2, 26, 26}, "eject", [this, d] {
+        if (cwd.rfind(d.mount, 0) == 0) go(home());
+        app.timer(100, [this, d] { net.disconnect(d, [this](string why) { dialog.ask(this, "The drive is still in use", why, {{"OK", nullptr, Primary}}); }); });
+      });
+      else if (d.kept && !d.busy) iconButton(c, {b.x + b.w - 28, b.y + 2, 26, 26}, "close", [this, d] {
+        dialog.ask(this, "Forget “" + d.label() + "”?", "It is not connected again after a login. Nothing on the server changes.", {{"Cancel", nullptr}, {"Forget", [this, d] { net.forget(d); }, Primary}});
+      });
+      y += 31;
+    }
+    sidebarItem(c, {r.x + 10, y, r.w - 21, 30}, "plus", "Connect to Server…", false, [this] { net.ask(); });
+    y += 31;
     double total = y + sideScroll - in.y + 8;
     c.unclip();
     scrollbar(c, in, sideScroll, total);
@@ -491,6 +516,7 @@ class Files : public View {
     if (inTrash()) parts.push_back({"Trash", cwd});
     else {
       if (cwd == home() || cwd.rfind(home() + "/", 0) == 0) { parts.push_back({"Home", home()}); at = home(); rest = cwd.substr(home().size()); }
+      else if (cwd.rfind(NetDrives::base() + "/", 0) == 0) { size_t e = cwd.find('/', NetDrives::base().size() + 1); at = cwd.substr(0, e); rest = e == string::npos ? "" : cwd.substr(e); parts.push_back({at.substr(at.rfind('/') + 1), at}); }
       else parts.push_back({"Computer", "/"});
       for (auto& p : split(rest, '/')) if (!p.empty()) { at += "/" + p; parts.push_back({p, at}); }
     }
@@ -647,6 +673,7 @@ class Files : public View {
     double lw = c.textWidth(left, {12});
     c.text(left, {w - lw - 16, foot.y, lw + 4, 28}, t.dim, {12});
     crumbs(c, {side + 10, foot.y, foot.w - lw - 44, 28});
+    net.paint(c);
     dialog.paint(this, c);
   }
 };
@@ -655,8 +682,9 @@ class Files : public View {
 int main(int argc, char** argv) {
   if (!app.open("perch-files")) return 1;
   string p = argc > 1 ? argv[1] : home();
+  bool away = p.rfind("smb://", 0) == 0;
   if (p.rfind("file://", 0) == 0) p = decodeUri(p.substr(7));
   Files f(home());
-  if (argc > 1) f.go(p, false);
+  if (away) f.net.ask(p); else if (argc > 1) f.go(p, false);
   return app.run();
 }

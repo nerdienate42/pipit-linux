@@ -1,0 +1,2 @@
+# Network drives: every person may connect folders of file servers for themselves. The program checks what it is asked for.
+ALL ALL=(root) NOPASSWD: /usr/lib/perch/netdrive

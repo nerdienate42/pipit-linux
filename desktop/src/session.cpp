@@ -334,10 +334,16 @@ int main(int argc, char** argv) {
     setenv("PERCH_WELCOMED", "1", 1);
     app.timer(2500, [] { launch({"perch-install"}); });
   }
+  if (config::get("netdrives") == "on" && !getenv("PERCH_DRIVES")) {  // the ones that are to be there after a login
+    setenv("PERCH_DRIVES", "1", 1);
+    const char* k = getenv("KRB5CCNAME");
+    app.exec({"sudo", "-n", "/usr/lib/perch/netdrive", "reconnect"}, nullptr, "\n\n\n" + string(k ? k : "") + "\n");
+  }
   fit.settled = [] { if (app.wantedScale() != app.scale) restart(); };  // a Retina window became an ordinary one, or the other way
   fit.start();
   app.timer(10000, reap, true);  // in case a signal was missed
   int code = app.run();
   if (locker) kill(locker, SIGKILL);
+  if (!access(("/run/netdrives/" + std::to_string(getuid())).c_str(), F_OK)) run("sudo -n /usr/lib/perch/netdrive leave >/dev/null 2>&1");
   return code;
 }
