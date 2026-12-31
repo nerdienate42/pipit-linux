@@ -195,7 +195,7 @@ class Ringer {
       due.push_back(n);
       if (!a.days) a.on = false, changedAlarms = true;
     }
-    for (auto& e : events) if (e.remind >= 0) agenda::occurrences(e, last + e.remind * 60 - 60, now + e.remind * 60 + 1, [&](time_t s) {
+    for (auto& e : events) if (e.remind != -1) agenda::occurrences(e, last + e.remind * 60 - 60, now + e.remind * 60 + 1, [&](time_t s) {
       time_t at = s - e.remind * 60;
       if (at <= last || at > now) return;
       Notice n;

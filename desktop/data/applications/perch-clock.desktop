@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Clock
+Comment=World clock, alarms, stopwatch and timers
+Exec=perch-clock
+Icon=perch-clock
+Categories=Utility;Clock;

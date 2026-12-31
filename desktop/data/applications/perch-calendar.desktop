@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Calendar
+Comment=Plan your days and be reminded
+Exec=perch-calendar %f
+Icon=perch-calendar
+Categories=Office;Calendar;
+MimeType=text/calendar;

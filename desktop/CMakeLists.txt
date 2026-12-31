@@ -27,7 +27,7 @@ target_include_directories(perch PUBLIC lib)
 target_compile_definitions(perch PUBLIC PERCH_VERSION="${PERCH_VERSION}")
 target_link_libraries(perch PUBLIC PkgConfig::DEPS)
 
-set(PROGRAMS session wm panel desktop lock greeter install files getfirefox term edit view play scan settings monitor askpass)
+set(PROGRAMS session wm panel desktop lock greeter install files getfirefox term edit view play scan settings monitor clock calendar store askpass)
 set(EXTRA_wm src/compositor.cpp)
 foreach(p ${PROGRAMS})
   add_executable(perch-${p} src/${p}.cpp ${EXTRA_${p}})

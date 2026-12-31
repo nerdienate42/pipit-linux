@@ -78,13 +78,29 @@ inline string clockText(time_t t) {
   return b;
 }
 
+// "7", "7:30", "7.30 pm", "0730": the minute of the day, or -1
+inline int parseClock(const string& text) {
+  string d, s = lower(text);
+  int part[2] = {-1, -1}, n = 0;
+  for (size_t i = 0; i <= s.size(); i++) {
+    if (i < s.size() && isdigit((unsigned char)s[i])) { d += s[i]; continue; }
+    if (!d.empty()) { if (n > 1 || d.size() > 4) return -1; part[n++] = atoi(d.c_str()); if (d.size() > 2 && n == 1) { part[1] = part[0] % 100; part[0] /= 100; n = 2; } d.clear(); }
+  }
+  if (part[0] < 0) return -1;
+  int h = part[0], m = std::max(0, part[1]);
+  bool pm = s.find('p') != string::npos, am = s.find('a') != string::npos;
+  if (pm && h < 12) h += 12; else if (am && h == 12) h = 0;
+  return h > 23 || m > 59 ? -1 : h * 60 + m;
+}
+inline string clockText(int minute) { return clockText(make(2026, 1, 1, minute / 60, minute % 60)); }
+
 // ---- calendar, kept as an iCalendar file that other programs can read too
 
 struct Event {
   string uid, title, place, notes, freq;  // freq: empty, DAILY, WEEKLY, MONTHLY or YEARLY
   bool allDay = false;
   time_t start = 0, end = 0, until = 0;   // of an event for whole days, end is the midnight after the last one
-  int interval = 1, count = 0, remind = -1;  // remind: minutes before, -1 not at all
+  int interval = 1, count = 0, remind = -1;  // remind: minutes before (less than -1: after, as 9 o'clock on a whole day), -1 not at all
   unsigned days = 0;                      // of a weekly one: bit 0 is Monday
   std::set<string> without;               // days it does not take place, as YYYYMMDD
 };
@@ -191,7 +207,7 @@ inline vector<Event> parse(const string& text) {
       continue;
     }
     if (!in) continue;
-    if (bell) { if (k == "TRIGGER") e.remind = std::max(0, parseSpan(val)); continue; }
+    if (bell) { if (k == "TRIGGER") { e.remind = parseSpan(val); if (e.remind == -1) e.remind = 0; } continue; }
     if (k == "UID") e.uid = val;
     else if (k == "SUMMARY") e.title = unescape(val);
     else if (k == "LOCATION") e.place = unescape(val);
@@ -243,7 +259,7 @@ inline string print(const vector<Event>& v) {
       line(r);
     }
     for (auto& d : e.without) line("EXDATE;VALUE=DATE:" + d);
-    if (e.remind >= 0) { line("BEGIN:VALARM"); line("ACTION:DISPLAY"); line("DESCRIPTION:" + escape(e.title)); line("TRIGGER:-PT" + std::to_string(e.remind) + "M"); line("END:VALARM"); }
+    if (e.remind != -1) { line("BEGIN:VALARM"); line("ACTION:DISPLAY"); line("DESCRIPTION:" + escape(e.title)); line(string("TRIGGER:") + (e.remind >= 0 ? "-" : "") + "PT" + std::to_string(std::abs(e.remind)) + "M"); line("END:VALARM"); }
     line("END:VEVENT");
   }
   line("END:VCALENDAR");

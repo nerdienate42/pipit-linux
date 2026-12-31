@@ -624,6 +624,7 @@ void openPath(const string& path) {
   static const std::set<string> play{"mp4", "m4v", "mkv", "webm", "mov", "avi", "ogv", "mpg", "mpeg", "ts", "mts", "wmv", "flv", "3gp",
                                      "mp3", "ogg", "oga", "opus", "flac", "wav", "m4a", "aac", "wma", "aif", "aiff", "m3u", "m3u8"};
   if (look.count(ext)) return launch({"perch-view", path});
+  if (ext == "ics") return launch({"perch-calendar", path});
   if (play.count(ext)) return launch({"perch-play", path});
   if (web.count(ext)) return launch({"firefox", "file://" + [&] {
     string o; char b[4];
