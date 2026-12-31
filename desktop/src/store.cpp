@@ -291,7 +291,7 @@ exit 0)";
 
   // ---- pictures
   std::map<string, cairo_surface_t*> icons, pictures;
-  std::set<string> asked;
+  std::set<string> asked, gone;  // gone: pictures that cannot be had
   static string iconPath(const Item& i) { string big = cache() + "/icons/128/" + i.icon; return !access(big.c_str(), R_OK) ? big : cache() + "/icons/64/" + i.icon; }
   void icon(Canvas& c, const Item& i, Rect r) {
     auto k = icons.find(i.icon);
@@ -310,8 +310,15 @@ exit 0)";
 [[ $2 =~ ^(.*)/[0-9a-f]{32}/(.*)$ ]] || exit 1
 c -o "$1.part" "$3$2" && exec mv "$1.part" "$1"
 h=$(c "$3${BASH_REMATCH[1]}/" | grep -oE '[0-9a-f]{32}' | head -1)
-[ -n "$h" ] && c -o "$1.part" "$3${BASH_REMATCH[1]}/$h/${BASH_REMATCH[2]}" && mv "$1.part" "$1")";
-    if (asked.insert(url).second) app.exec({"bash", "-c", get, "get", file, url, Media}, [this, file](string, int st) { if (st) remove(file.c_str()); redraw(); });
+[ -n "$h" ] || exit 1
+at="$3${BASH_REMATCH[1]}/$h/" want=${BASH_REMATCH[2]}
+if ! c -o "$1.part" "$at$want"; then  # the same picture in another size
+  n=${want##*/} there=$(c "$at${want%/*}/" | grep -oE 'image-[0-9]+_[0-9]+x[0-9]+@1\.png' | sort -uV)
+  p=$(grep "^${n%%x*}x" <<< "$there" | head -1); [ -n "$p" ] || p=$(grep "^${n%%_*}_" <<< "$there" | tail -1)
+  [ -n "$p" ] && c -o "$1.part" "$at${want%/*}/$p" || exit 1
+fi
+mv "$1.part" "$1")";
+    if (asked.insert(url).second) app.exec({"bash", "-c", get, "get", file, url, Media}, [this, file, url](string, int st) { if (st) { remove(file.c_str()); gone.insert(url); } redraw(); });
     return nullptr;
   }
   static void sweep() {  // pictures of the last weeks are enough
@@ -379,9 +386,11 @@ h=$(c "$3${BASH_REMATCH[1]}/" | grep -oE '[0-9a-f]{32}' | head -1)
     if (have && !jobs.count(i.package)) button(c, {v.x + v.w - 136, y + 54, 124, 32}, "Uninstall", [this, i] { uninstall(i); });
     if (jobs.count(i.package) && running == i.package) c.text(step, {v.x + v.w - 156, y + 50, 144, 20}, t.dim, {12, false, false, false, 1});
     y += 122;
-    if (!i.shots.empty()) {
-      double sh = i.shots.size() > 1 ? std::clamp((v.w - 34) / 2 * 9 / 16, 200.0, 420.0) : 320, sx = v.x + 6;
-      for (auto& u : i.shots) {
+    vector<string> shots;
+    for (auto& u : i.shots) if (!gone.count(u)) shots.push_back(u);
+    if (!shots.empty()) {
+      double sh = shots.size() > 1 ? std::clamp((v.w - 34) / 2 * 9 / 16, 200.0, 420.0) : 320, sx = v.x + 6;
+      for (auto& u : shots) {
         cairo_surface_t* p = picture(u);
         double sw = p ? cairo_image_surface_get_width(p) * sh / cairo_image_surface_get_height(p) : sh * 16 / 9;
         if (sx > v.x + 6 && sx + sw > v.x + v.w - 8) break;
