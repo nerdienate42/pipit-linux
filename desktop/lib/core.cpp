@@ -635,6 +635,20 @@ void openPath(const string& path) {
   launch({"xdg-open", path});
 }
 
+void chime(const string& sound) {
+  static long long last = 0;
+  if (config::get("chimes", "on") == "off" || nowMs() - last < 150) return;
+  last = nowMs();
+  const char* dir = getenv("PERCH_SOUNDS");
+  App::get().exec({"pw-play", "--media-role=Notification", (dir ? string(dir) : "/usr/share/perch/sounds") + "/" + sound + ".wav"});
+}
+void notify(const string& title, const string& text, const string& icon, const string& open) {
+  vector<string> v{"notify-send", "-a", App::get().name, "-i", icon};
+  if (!open.empty()) v.insert(v.end(), {"-h", "string:x-perch-open:" + open});
+  v.insert(v.end(), {"--", title, text});
+  App::get().exec(v);
+}
+
 void hasPassword(std::function<void(bool)> f) {
   // Someone from a domain is not in this file, and passwd knows nothing about them. They logged in with a password
   bool here = false;

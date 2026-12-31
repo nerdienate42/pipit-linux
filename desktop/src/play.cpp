@@ -401,7 +401,7 @@ class Player : public View {
   bool key(const Key& k) override {
     if (dialog.key(this, k) || chooser.key(this, k)) return true;
     KeySym s = k.sym >= XK_A && k.sym <= XK_Z ? k.sym + 32 : k.sym;
-    if (k.ctrl) { if (s == XK_o) openFile(); else if (s == XK_w || s == XK_q) app.quit(); return true; }
+    if (k.ctrl) { if (s == XK_o) openFile(); else if (s == XK_w || s == XK_q) app.quit(); else return false; return true; }
     switch (s) {
       case XK_space: case XK_k: case XF86XK_AudioPlay: case XF86XK_AudioPause: playPause(); break;
       case XK_Left: seek(pos - (k.shift ? 60 : 5)); break;
@@ -415,7 +415,7 @@ class Player : public View {
       case XK_Escape: if (full) fullscreen(); break;
       case XK_period: run("frame-step"); break;
       case XK_s: run("cycle", "sid"); break;
-      default: return true;
+      default: return false;
     }
     wakeOverlay();
     return true;

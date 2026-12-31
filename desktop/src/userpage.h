@@ -16,7 +16,6 @@ class UserPage {
     for (auto f : {&oldPass, &pass, &again, &joinPass}) f->secret = true;
     full.onChange = [this] { note = ""; if (mode == New && !typed) user.set(suggest(full.text)); };
     user.onChange = [this] { note = ""; typed = !user.text.empty(); };
-    full.placeholder = "Such as Anna Berg";
     domain.placeholder = "Such as company.example";
     joiner.placeholder = "An account that may add computers";
   }

@@ -30,7 +30,7 @@ inline string fileIcon(const string& name, bool dir, bool exec = false) {
 inline void drawSheet(View* w, Canvas& c, Rect d) {
   const Theme& t = theme();
   c.fill({0, 0, w->w, w->h}, rgb(0x000000, t.dark ? 0.42 : 0.22));
-  w->zone(c, {0, 0, w->w, w->h}, [](const Mouse&) {});
+  w->zone(c, {0, 0, w->w, w->h}, [d](const Mouse& m) { if (!d.has(m.x, m.y)) chime("error"); });  // it wants an answer first
   w->wheelZone(c, {0, 0, w->w, w->h}, [](double) {});
   for (int i = 12; i > 0; i--) c.fill({d.x - i, d.y - i + 6, d.w + 2 * i, d.h + 2 * i}, rgb(0x000000, 0.012), 18 + i);
   c.fill(d, t.dark ? rgb(0x2A2A2F) : rgb(0xFBFBFD), 18);

@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 project(perch-desktop LANGUAGES CXX)
-set(PERCH_VERSION "0.1.5" CACHE STRING "Release version")
+set(PERCH_VERSION "0.1.6" CACHE STRING "Release version")
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -51,6 +51,9 @@ target_link_libraries(perch-play PRIVATE PkgConfig::FILM PkgConfig::GLIB)
 add_executable(keymap src/keymap.cpp)
 target_link_options(keymap PRIVATE -static-libstdc++ -static-libgcc)
 install(TARGETS keymap DESTINATION lib/perch)
+add_executable(makesounds src/makesounds.cpp)
+add_custom_command(TARGET makesounds POST_BUILD COMMAND ${CMAKE_COMMAND} -E make_directory sounds COMMAND makesounds sounds)
+install(DIRECTORY ${CMAKE_BINARY_DIR}/sounds DESTINATION share/perch)
 install(DIRECTORY data/applications DESTINATION share)
 # Shown only as long as no program brings an entry of the same name
 install(DIRECTORY data/until-installed/ DESTINATION share/perch/applications)

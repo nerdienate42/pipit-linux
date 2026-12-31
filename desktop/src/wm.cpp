@@ -792,11 +792,11 @@ void screenshot() {
   cairo_surface_destroy(s);
   XFreePixmap(dpy, pm);
   XFreeGC(dpy, gc);
-  if (ok) osd->level_("picture", 1);
+  if (ok) { chime("camera"); notify("Screenshot saved", "It is in Pictures.", "picture", dir + b); } else chime("error");
 }
 void volumeKey(vector<string> argv) {
   app.exec(argv, [](string, int) {
-    readSound([](Sound s) { if (s.ok) osd->level_(s.muted ? "mute" : "volume", s.muted ? 0 : s.volume); rememberSound(s); tellPanel("SOUND"); });
+    readSound([](Sound s) { if (s.ok) osd->level_(s.muted ? "mute" : "volume", s.muted ? 0 : s.volume); rememberSound(s); tellPanel("SOUND"); if (s.ok && !s.muted) chime("volume"); });
   });
 }
 void brightnessKey(const char* step) {
@@ -842,10 +842,11 @@ void onKey(XKeyEvent& e, bool down) {
     superUsed = true;
     if (s >= XK_1 && s < XK_1 + Workspaces) {
       int n = int(s - XK_1);
-      if (e.state & ShiftMask) { if (focused) sendToWorkspace(focused, n); } else switchTo(n);
+      if (!(e.state & ShiftMask)) switchTo(n); else if (focused) sendToWorkspace(focused, n); else chime("error");
       return;
     }
     Client* c = focused;
+    if (!c && (s == XK_Left || s == XK_Right || s == XK_Up || s == XK_Down || s == XK_q)) return chime("error");  // no window to do it to
     switch (s) {
       case XK_Left: case XK_Right: if (c && e.state & ShiftMask) toDisplay(c, s == XK_Left ? -1 : 1); else if (c) { Snap want = s == XK_Left ? Left : Right; setMode(c, false, false, c->snap == want ? None_ : want); } break;
       case XK_Up: if (c && !c->maximized) toggleMax(c); break;
@@ -857,6 +858,8 @@ void onKey(XKeyEvent& e, bool down) {
       case XK_i: launch({"perch-settings"}); break;
       case XK_l: superDown = false; launch({"perch-session", "--lock"}); break;
       case XK_space: tellPanel("MENU"); break;
+      case XK_n: tellPanel("NEWS"); break;
+      default: if (!IsModifierKey(s) && !(s >= XF86XK_MonBrightnessUp && s <= 0x1008FFFF)) chime("error");  // a shortcut that does nothing
     }
     return;
   }

@@ -396,10 +396,11 @@ class Files : public View {
       else if (s == XK_f) focusField(&search);
       else if (s == XK_1 || s == XK_2) setView(s == XK_1);
       else if (s == XK_w) app.quit();
+      else return false;
       return true;
     }
     if (k.alt) {
-      if (s == XK_Left) goBack(); else if (s == XK_Right) goForward(); else if (s == XK_Up) go(cwd + "/..");
+      if (s == XK_Left) goBack(); else if (s == XK_Right) goForward(); else if (s == XK_Up) go(cwd + "/.."); else return false;
       return true;
     }
     switch (s) {

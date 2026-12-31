@@ -128,6 +128,7 @@ class Desk : public View {
     else if (k.sym == XK_Up) selected = std::max(0, selected - 1);
     else if (k.sym == XK_Return) open(selected);
     else if (k.sym == XK_Escape) selected = -1;
+    else return false;
     return true;
   }
   void closeRequest() override {}

@@ -6,6 +6,7 @@
 #include "layouts.h"
 #include "netpage.h"
 #include "displaypage.h"
+#include "saver.h"
 #include "sounds.h"
 #include "userpage.h"
 #include <cairo/cairo-xlib.h>
@@ -24,12 +25,16 @@ App& app = App::get();
 
 class Settings : public View {
  public:
-  // What people come for most stands on top
-  enum Page { Network, Bluetooth, SoundPage, Displays, Wallpapers, Appearance, PowerPage, Updates, Users, Security, Pointer, Keyboard, Printers, Clock, About, Count } page = Network;
-  struct Tab { const char *id, *name, *icon; unsigned tint; };
-  static constexpr Tab tabs[] = {{"network", "Network", "wired", 0x1E9E57}, {"bluetooth", "Bluetooth", "bluetooth", 0x1668E3}, {"sound", "Sound", "volume", 0xD93A74}, {"display", "Display", "display", 0x1668E3},
-                                 {"wallpaper", "Wallpaper", "picture", 0x0B8F87}, {"appearance", "Appearance", "paint", 0x7B4DE0}, {"power", "Power", "battery", 0x1E9E57}, {"updates", "Software Update", "refresh", 0x62626C}, {"users", "Users", "users", 0xC96A06}, {"security", "Security", "lock", 0x1E9E57},
-                                 {"pointer", "Mouse & Trackpad", "mouse", 0x0B8F87}, {"keyboard", "Keyboard", "keyboard", 0x62626C}, {"printers", "Printers", "printer", 0x0B8F87}, {"time", "Date and Time", "clock", 0xC96A06}, {"about", "About", "info", 0x62626C}};
+  enum Page { Network, Bluetooth, SoundPage, Displays, Appearance, Wallpapers, Saver, PowerPage, Users, Security, Keyboard, Pointer, Printers, About, Updates, Clock, Count } page = Network;
+  // Pages that belong together share one line of the sidebar. The names are what perch-settings takes as its argument
+  struct Tab { const char *id, *name; };
+  static constexpr Tab tabs[] = {{"network", "Network"}, {"bluetooth", "Bluetooth"}, {"sound", "Sound"}, {"display", "Display"}, {"appearance", "Style"}, {"wallpaper", "Wallpaper"}, {"screensaver", "Screensaver"}, {"power", "Power"},
+                                 {"users", "Users"}, {"security", "Security"}, {"keyboard", "Keyboard"}, {"pointer", "Mouse & Trackpad"}, {"printers", "Printers"}, {"about", "About"}, {"updates", "Software Update"}, {"time", "Date & Time"}};
+  struct Group { const char *name, *icon; unsigned tint; Page first, last; };
+  static constexpr Group groups[] = {{"Network", "wired", 0x1E9E57, Network, Network}, {"Bluetooth", "bluetooth", 0x1668E3, Bluetooth, Bluetooth}, {"Sound", "volume", 0xD93A74, SoundPage, SoundPage}, {"Display", "display", 0x1668E3, Displays, Displays},
+                                     {"Appearance", "paint", 0x7B4DE0, Appearance, Saver}, {"Power", "battery", 0x1E9E57, PowerPage, PowerPage}, {"Users & Security", "users", 0xC96A06, Users, Security},
+                                     {"Keyboard & Mouse", "keyboard", 0x62626C, Keyboard, Pointer}, {"Printers", "printer", 0x0B8F87, Printers, Printers}, {"General", "info", 0x62626C, About, Clock}};
+  static const Group& groupOf(Page p) { for (auto& g : groups) if (p >= g.first && p <= g.last) return g; return groups[0]; }
   Sound sound;
   string zone_, note;
   vector<string> zones;
@@ -73,7 +78,8 @@ class Settings : public View {
     focusField(nullptr);
     phrase = false;
     if (page == Displays) display.opened();
-    if (page == Users || page == Security) users.opened();
+    if (page == Users || page == Security || page == Saver) users.opened();
+    if (page == Saver) sceneFrom = seconds(); else { scene.reset(); for (auto& [n, s] : small) if (s) cairo_surface_destroy(s); small.clear(); }
     if (page == Security) { encrypted = readCrypt(); firewall = trim(readFile("/etc/ufw/ufw.conf")).find("ENABLED=yes") != string::npos; }
     if (page == Network) network.opened();
     if (page == Bluetooth) openBlue();
@@ -522,7 +528,11 @@ class Settings : public View {
   }
   vector<AppMenu> menus() override {
     AppMenu v{"View", {}};
-    for (int i = 0; i < Count; i++) v.items.push_back({tabs[i].name, [this, i] { page = Page(i); opened(); }, true, i == page});
+    for (auto& g : groups) {
+      if (g.first != g.last && !v.items.back().label.empty()) v.items.push_back({"", nullptr});
+      for (int i = g.first; i <= g.last; i++) v.items.push_back({i == Appearance ? "Appearance" : tabs[i].name, [this, i] { page = Page(i); opened(); }, true, i == page});
+      if (g.first != g.last && &g != &groups[std::size(groups) - 1]) v.items.push_back({"", nullptr});
+    }
     if (dialog.open || chooser.open || network.sheet()) return {};
     return {{"File", {{"Close Window", [] { app.quit(); }, true, false, "Ctrl W"}}}, v};
   }
@@ -530,7 +540,7 @@ class Settings : public View {
     if (dialog.key(this, k)) return true;
     if (chooser.open) return chooser.key(this, k);
     if (page == Network && network.key(k)) return true;
-    if (k.ctrl && k.sym == XK_w) app.quit();
+    if (k.ctrl && k.sym == XK_w) app.quit(); else if (k.ctrl || k.alt) return false;
     if (page == Users && users.key(k)) return true;
     if (page == Security && phrase && k.sym == XK_Tab) focusField(focus == &oldPhrase ? &newPhrase : focus == &newPhrase ? &again : &oldPhrase);
     return true;
@@ -549,12 +559,15 @@ class Settings : public View {
   void ownWallpaper() {
     chooser.start(this, false, home() + "/Pictures", "", [this](string path) { if (!useAsWallpaper(path)) dialog.ask(this, "This picture cannot be used", "The file is damaged, or not a picture.", {{"OK", nullptr, Primary}}); else thumbs.erase(config::get("wallpaper")); redraw(); });
   }
-  void picture(Canvas& c, Rect b, const string& n, double q) {
+  static void rounded(Canvas& c, Rect b, double q) {  // ends with cairo_restore
     cairo_save(c.cr);
     cairo_new_sub_path(c.cr);
     cairo_arc(c.cr, b.x + b.w - q, b.y + q, q, -M_PI / 2, 0); cairo_arc(c.cr, b.x + b.w - q, b.y + b.h - q, q, 0, M_PI / 2);
     cairo_arc(c.cr, b.x + q, b.y + b.h - q, q, M_PI / 2, M_PI); cairo_arc(c.cr, b.x + q, b.y + q, q, M_PI, 1.5 * M_PI);
     cairo_clip(c.cr);
+  }
+  void picture(Canvas& c, Rect b, const string& n, double q) {
+    rounded(c, b, q);
     double k = std::max(b.w / 320, b.h / 200);
     cairo_translate(c.cr, b.x + (b.w - 320 * k) / 2, b.y + (b.h - 200 * k) / 2);
     cairo_scale(c.cr, k, k);
@@ -639,7 +652,7 @@ class Settings : public View {
     if (hasLid) { act("Closing the lid", "lid", "sleep", {{"sleep", "Sleep"}, {"lock", "Lock"}, {"none", "Nothing"}}); rowLine(c, {r.x, y, W, R}); y += R; }
     act("The power button", "powerkey", "off", {{"sleep", "Sleep"}, {"lock", "Lock"}, {"off", "Shut Down"}, {"none", "Nothing"}});
     y += R + 4;
-    c.text(Power::canSleep() ? "Screensaver and lock are under Security." : "This computer, or virtual machine, cannot sleep. Screensaver and lock are under Security.", {r.x + 4, y, W, 24}, t.dim, {12});
+    c.text(Power::canSleep() ? "The screensaver is under Appearance." : "This computer, or virtual machine, cannot sleep. The screensaver is under Appearance.", {r.x + 4, y, W, 24}, t.dim, {12});
     y += 34;
     c.unclip();
     scrollbar(c, r, scroll, y + scroll - r.y);
@@ -649,7 +662,7 @@ class Settings : public View {
     const Theme& t = theme();
     double y = r.y;
     const double R = 46;
-    Rect b{r.x, y, r.w, R * 5};
+    Rect b{r.x, y, r.w, R * 6};
     card(c, b);
     auto label = [&](const char* s) { c.text(s, {b.x + 16, y, 200, R}, t.ink); };
     auto line = [&] { rowLine(c, {b.x, y, b.w, R}); y += R; };
@@ -670,7 +683,10 @@ class Settings : public View {
       x += 32;
     }
     line();
-    label("Glass transparency");
+    label("Glass effects");
+    drawChoice(this, c, {rx - 270, y + 8, 270, 30}, {{"auto", "Automatic"}, {"full", "Full"}, {"light", "Light"}}, config::get("glass", "auto"), [](string v) { config::set("glass", v); });
+    line();
+    label("Transparency");
     bool glass = config::get("transparency", "on") != "off";
     toggle(c, {rx - 42, y, 42, R}, glass, [glass] { config::set("transparency", glass ? "off" : "on"); });
     line();
@@ -681,6 +697,66 @@ class Settings : public View {
     label("Magnify icons in the dock");
     bool mag = config::get("magnify", "on") != "off";
     toggle(c, {rx - 42, y, 42, R}, mag, [mag] { config::set("magnify", mag ? "off" : "on"); });
+    c.text("Light glass shows the wallpaper only and spares an older graphics chip. Automatic uses it where movements would stutter.", {r.x + 4, y + R + 10, r.w - 8, 40}, t.dim, {12, false, false, true});
+  }
+
+  // ---- screensaver, each playing in small
+
+  std::map<string, cairo_surface_t*> small;
+  std::unique_ptr<Scene> scene;
+  string sceneName;
+  double sceneFrom = 0;
+  static double seconds() { timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return double(t.tv_sec) + double(t.tv_nsec) / 1e9; }
+  void lockRow(Canvas& c, Rect r) {
+    const Theme& t = theme();
+    c.text("Lock after", {r.x + 16, r.y, 200, 52}, users.hasPass ? t.ink : t.dim);
+    drawChoice(this, c, {r.x + r.w - 16 - 330, r.y + 10, 330, 32}, {{"1", "1 min"}, {"5", "5 min"}, {"10", "10 min"}, {"30", "30 min"}, {"0", "Never"}}, config::get("lockafter", "10"), [](string v) { config::set("lockafter", v); });
+  }
+  void saver(Canvas& c, Rect r) {
+    const Theme& t = theme();
+    string now = config::get("saver", "hills");
+    auto all = sceneNames();
+    all.push_back({"random", "Surprise Me"});
+    const int per = 4;
+    const double gap = 12, tw = (r.w - gap * (per - 1)) / per, th = tw * 0.62;
+    double y = r.y;
+    string over;
+    for (size_t i = 0; i < all.size(); i++) {
+      auto& [id, name] = all[i];
+      Rect b{r.x + double(i % per) * (tw + gap), y + double(i / per) * (th + 34), tw, th};
+      if (hovering(b)) over = id;
+      auto& s = small[id];
+      auto draw = [&](Scene& sc, double at) {
+        if (!s) s = cairo_image_surface_create(CAIRO_FORMAT_RGB24, 320, 200);
+        cairo_t* cr = cairo_create(s);
+        sc.paint(cr, 320, 200, at);
+        cairo_destroy(cr);
+      };
+      if (id != "random") {
+        if (!s) { auto first = makeScene(id); for (double q = 0; q < 6; q += 0.08) if (id == "murmuration" || q > 5.9) draw(*first, q); }
+        if (over == id) { if (!scene || sceneName != id) { scene = makeScene(id); sceneName = id; sceneFrom = seconds() - 6; } draw(*scene, seconds() - sceneFrom); }
+        rounded(c, b, 12);
+        cairo_translate(c.cr, b.x, b.y); cairo_scale(c.cr, b.w / 320, b.h / 200);
+        cairo_set_source_surface(c.cr, s, 0, 0);
+        cairo_paint(c.cr);
+        cairo_restore(c.cr);
+      } else { c.gradient(b, 12, rgb(0x7B4DE0), rgb(0x1668E3)); c.icon("refresh", {b.x + b.w / 2 - 14, b.y + b.h / 2 - 14, 28, 28}, rgb(0xFFFFFF)); }
+      if (id == now) c.stroke(b.inset(-3), t.accent, 15, 2.5); else c.stroke(b, hovering(b) ? t.dim : t.hair, 12);
+      c.text(name, {b.x, b.y + th + 5, b.w, 22}, id == now ? t.ink : t.dim, {12, id == now, false, false, 0});
+      zone(c, b, [id = id](const Mouse&) { config::set("saver", id); });
+    }
+    if (!over.empty() && over != "random") app.timer(35, [this] { redraw(); });
+    y += 2 * (th + 34) + 14;
+    card(c, {r.x, y, r.w, 156});
+    c.text("Start after", {r.x + 16, y, 200, 52}, t.ink);
+    drawChoice(this, c, {r.x + r.w - 16 - 330, y + 10, 330, 32}, {{"2", "2 min"}, {"5", "5 min"}, {"10", "10 min"}, {"30", "30 min"}, {"0", "Never"}}, config::get("saverafter", "5"), [](string v) { config::set("saverafter", v); });
+    rowLine(c, {r.x, y, r.w, 52});
+    y += 52;
+    lockRow(c, {r.x, y, r.w, 52});
+    rowLine(c, {r.x, y, r.w, 52});
+    y += 52;
+    c.text(users.hasPass ? "Move the mouse or press a key to end it." : "Without a password the screen cannot be locked.", {r.x + 16, y, r.w - 170, 52}, t.dim, {12.5});
+    button(c, {r.x + r.w - 126, y + 10, 110, 32}, "Try It Now", [] { launch({"perch-session", "--saver"}); });
   }
   // ---- sound
 
@@ -734,16 +810,13 @@ class Settings : public View {
       c.fill({r.x + 16, y, W - 32, 1}, t.hair);
       y = places(c, {r.x, y, W, 0}, devices.inputs, true) + 18;
     }
-    if (sound.ok && !devices.port.empty()) {
-      y = heading(c, r.x, y, "Sound and picture");
-      card(c, {r.x, y, W, 78});
-      c.text("If voices come later than the lips move, slide to the right", {r.x + 16, y + 6, W - 32, 28}, t.ink);
-      slider(c, {r.x + 12, y + 36, W - 100, 32}, std::clamp(devices.delay / 500, 0.0, 1.0), [this](double k) { devices.setDelay(std::round(k * 50) * 10); });
-      c.text(devices.delay < 1 ? "Off" : std::to_string(int(std::round(devices.delay))) + " ms", {r.x + W - 86, y + 36, 70, 32}, t.ink, {13, true, false, false, 1});
-      y += 82;
-      c.text("Videos wait this long for the sound of this output. A change counts from the next video on.", {r.x + 4, y, W, 24}, t.dim, {12});
-      y += 30;
-    }
+    y = heading(c, r.x, y, "Sound effects");
+    card(c, {r.x, y, W, 58});
+    c.text("Play sounds", {r.x + 16, y + 8, W - 90, 22}, t.ink);
+    c.text("For notifications, wrong shortcuts and the volume keys. Alarms always sound.", {r.x + 16, y + 29, W - 90, 20}, t.dim, {12});
+    bool chimes = config::get("chimes", "on") != "off";
+    toggle(c, {r.x + W - 58, y, 42, 58}, chimes, [chimes] { config::set("chimes", chimes ? "off" : "on"); if (!chimes) chime("notify"); });
+    y += 64;
     c.unclip();
     scrollbar(c, r, scroll, y + scroll - r.y);
   }
@@ -792,19 +865,14 @@ class Settings : public View {
   }
   void security(Canvas& c, Rect r) {
     const Theme& t = theme();
-    double y = heading(c, r.x, r.y, "Screensaver and lock");
-    card(c, {r.x, y, r.w, 156});
-    c.text("Screensaver after", {r.x + 16, y, 200, 52}, t.ink);
-    drawChoice(this, c, {r.x + r.w - 16 - 330, y + 10, 330, 32}, {{"2", "2 min"}, {"5", "5 min"}, {"10", "10 min"}, {"30", "30 min"}, {"0", "Never"}}, config::get("saverafter", "5"), [](string v) { config::set("saverafter", v); });
+    double y = heading(c, r.x, r.y, "Screen lock");
+    card(c, {r.x, y, r.w, 104});
+    lockRow(c, {r.x, y, r.w, 52});
     rowLine(c, {r.x, y, r.w, 52});
     y += 52;
-    c.text("Lock after", {r.x + 16, y, 200, 52}, users.hasPass ? t.ink : t.dim);
-    drawChoice(this, c, {r.x + r.w - 16 - 330, y + 10, 330, 32}, {{"1", "1 min"}, {"5", "5 min"}, {"10", "10 min"}, {"30", "30 min"}, {"0", "Never"}}, config::get("lockafter", "10"), [](string v) { config::set("lockafter", v); });
-    rowLine(c, {r.x, y, r.w, 52});
-    c.text(users.hasPass ? "It also locks when the computer sleeps." : "Set a password under Users to use the screen lock.", {r.x + 16, y + 52, r.w - 260, 52}, t.dim, {12.5});
-    button(c, {r.x + r.w - 224, y + 62, 100, 32}, "Preview", [] { launch({"perch-session", "--saver"}); });
-    button(c, {r.x + r.w - 116, y + 62, 100, 32}, "Lock Now", [] { launch({"perch-session", "--lock"}); }, Plain, users.hasPass);
-    y = heading(c, r.x, y + 128, "Protection");
+    c.text(users.hasPass ? "It also locks when the computer sleeps." : "Set a password under Users to use the screen lock.", {r.x + 16, y, r.w - 150, 52}, t.dim, {12.5});
+    button(c, {r.x + r.w - 116, y + 10, 100, 32}, "Lock Now", [] { launch({"perch-session", "--lock"}); }, Plain, users.hasPass);
+    y = heading(c, r.x, y + 76, "Protection");
     card(c, {r.x, y, r.w, 62});
     c.text("Firewall", {r.x + 16, y + 9, r.w - 90, 22}, t.ink);
     c.text("Keeps other computers on the network from connecting to this one.", {r.x + 16, y + 31, r.w - 90, 20}, t.dim, {12});
@@ -868,6 +936,13 @@ class Settings : public View {
     scrollbar(c, list, scroll, double(m.size()) * 28);
     if (!note.empty()) c.text(note, {r.x, r.y + r.h - 24, r.w, 24}, t.dim, {12.5});
   }
+  static string graphics() {  // the window manager writes down what it draws with
+    Atom t; int f; unsigned long n, left; unsigned char* d = nullptr;
+    string s = "Without OpenGL";
+    if (XGetWindowProperty(app.dpy, app.root, app.atom("_PERCH_GRAPHICS"), 0, 64, False, AnyPropertyType, &t, &f, &n, &left, &d) == Success && d) { if (n) s.assign((char*)d, n); XFree(d); }
+    if (s.rfind("Mesa ", 0) == 0) s = s.substr(5);
+    return s.rfind("llvmpipe", 0) == 0 ? "None. The processor draws everything" : s;
+  }
   void about(Canvas& c, Rect r) {
     const Theme& t = theme();
     c.icon("perch-logo", {r.x + r.w / 2 - 44, r.y, 88, 88}, {});
@@ -884,7 +959,7 @@ class Settings : public View {
     snprintf(b, sizeof b, "%d h %d min", int(up / 3600), int(up / 60) % 60);
     struct statvfs fs;
     string disk = statvfs("/", &fs) ? "" : humanSize(double(fs.f_bavail) * fs.f_frsize) + " free";
-    vector<std::pair<string, string>> rows{{"Based on", "Debian " + debian}, {"Kernel", u.release}, {"Architecture", !strcmp(u.machine, "x86_64") ? "AMD64" : !strcmp(u.machine, "aarch64") ? "ARM64" : u.machine}, {"Processor", cpu},
+    vector<std::pair<string, string>> rows{{"Based on", "Debian " + debian}, {"Kernel", u.release}, {"Architecture", !strcmp(u.machine, "x86_64") ? "AMD64" : !strcmp(u.machine, "aarch64") ? "ARM64" : u.machine}, {"Processor", cpu}, {"Graphics", graphics()},
       {"Memory", mem}, {liveSession() ? "Room for changes" : "Storage", disk}, {"Computer name", u.nodename}, {"Running for", b}};
     double y = r.y + 164;
     card(c, {r.x, y, r.w, double(rows.size()) * 34});
@@ -906,22 +981,35 @@ class Settings : public View {
     c.glass({0, 0, side, h}, 0, Glass::Sidebar);
     c.fill({side - 1, 0, 1, h}, t.hair);
     lights(c, BarH / 2);
-    for (int i = 0; i < Count; i++) {
-      Rect b{10, BarH + 2 + i * 37.0, side - 21, 35};
-      if (i == page) c.fill(b, Color{t.ink.r, t.ink.g, t.ink.b, t.dark ? 0.14 : 0.09}, 10); else if (hovering(b)) c.fill(b, Color{t.ink.r, t.ink.g, t.ink.b, 0.045}, 10);
-      Rect k{b.x + 8, b.y + 5.5, 24, 24};
-      c.gradient(k, 7, mix(rgb(tabs[i].tint), rgb(0xFFFFFF), 0.2), rgb(tabs[i].tint));
-      c.icon(tabs[i].icon, k.inset(4.5), rgb(0xFFFFFF));
-      c.text(tabs[i].name, {b.x + 41, b.y, b.w - 44, 35}, t.glassInk, {13, i == page});
-      zone(c, b, [this, i](const Mouse&) { page = Page(i); opened(); });
+    const Group& here = groupOf(page);
+    double sy = BarH + 2;
+    for (auto& g : groups) {
+      Rect b{10, sy, side - 21, 38};
+      bool on = &g == &here;
+      if (on) c.fill(b, Color{t.ink.r, t.ink.g, t.ink.b, t.dark ? 0.14 : 0.09}, 10); else if (hovering(b)) c.fill(b, Color{t.ink.r, t.ink.g, t.ink.b, 0.045}, 10);
+      Rect k{b.x + 8, b.y + 6, 26, 26};
+      c.gradient(k, 7.5, mix(rgb(g.tint), rgb(0xFFFFFF), 0.2), rgb(g.tint));
+      c.icon(g.icon, k.inset(5), rgb(0xFFFFFF));
+      c.text(g.name, {b.x + 44, b.y, b.w - 48, 38}, t.glassInk, {13, on});
+      zone(c, b, [this, to = g.first](const Mouse&) { page = to; opened(); });
+      sy += 41;
+    }
+    if (here.first != here.last) {  // the pages of this group
+      vector<std::pair<string, string>> v;
+      for (int i = here.first; i <= here.last; i++) v.push_back({tabs[i].id, tabs[i].name});
+      double cw = 0;
+      for (auto& [id, n] : v) cw = std::max(cw, c.textWidth(n, {12.5, true}) + 28);
+      cw *= double(v.size());
+      drawChoice(this, c, {w - 26 - cw, BarH / 2 - 15, cw, 30}, v, tabs[page].id, [this](string id) { for (int i = 0; i < Count; i++) if (id == tabs[i].id) page = Page(i); opened(); });
     }
     pageIn = approach(pageIn, 1, 0.20);
     if (pageIn < 1) animate();
     c.beginFade();
-    c.text(tabs[page].name, {side + 26, 0, 300, BarH}, t.ink, {16, true});
+    c.text(here.name, {side + 26, 0, 300, BarH}, t.ink, {16, true});
     Rect r{side + 26, BarH + 10 + 10 * (1 - pageIn), w - side - 52, h - BarH - 28};
     switch (page) {
       case Wallpapers: wallpaper(c, r); break;
+      case Saver: saver(c, r); break;
       case PowerPage: powerPage(c, r); break;
       case Appearance: appearance(c, r); break;
       case Displays: display.paint(c, r, scroll); break;

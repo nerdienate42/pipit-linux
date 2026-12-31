@@ -297,7 +297,7 @@ class Edit : public View {
         case XK_BackSpace: if (cur == anchor) anchor = word(cur, -1); insert(""); return true;
         case XK_Delete: if (cur == anchor) anchor = word(cur, 1); insert(""); return true;
       }
-      return true;
+      return false;
     }
     int page = std::max(1, int(area.h / lineH) - 1), l = lineOf(cur);
     switch (k.sym) {

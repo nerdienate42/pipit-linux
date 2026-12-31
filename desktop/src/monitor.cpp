@@ -127,7 +127,7 @@ class Monitor : public View {
     }
   }
   bool alive0() const { for (auto& p : procs) if (p.pid == selected) return true; return false; }
-  bool key(const Key& k) override { if (dialog.key(this, k)) return true; if (k.sym == XK_Delete) end(false); if (k.ctrl && k.sym == XK_w) app.quit(); return true; }
+  bool key(const Key& k) override { if (dialog.key(this, k)) return true; if (k.sym == XK_Delete) end(false); if (k.ctrl && k.sym == XK_w) app.quit(); else if (k.ctrl || k.alt) return false; return true; }
   vector<AppMenu> menus() override {
     if (dialog.open) return {};
     bool alive = false;

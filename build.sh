@@ -8,7 +8,7 @@
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
 
-VERSION=${VERSION:-0.1.5}
+VERSION=${VERSION:-0.1.6}
 REPO_URL=${REPO_URL:-$(cat repo-url 2>/dev/null || true)}   # where updates of the desktop come from, see publish.sh
 OUT=${OUT:-$PWD/out}
 MIRROR=${MIRROR:-http://deb.debian.org/debian}

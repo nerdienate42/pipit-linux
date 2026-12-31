@@ -18,8 +18,7 @@ struct SoundDevices {
   vector<Place> outputs, inputs;
   double level = 0;       // of the microphone in use
   bool muted = false, ready = false;
-  string card, port;      // the output in use, for its delay
-  double delay = 0;       // in milliseconds
+  vector<std::pair<string, string>> late;  // cards and ports for which version 0.1.5 set a delay
   std::function<void()> changed;
 
   static bool starts(const string& s, const char* p) { return s.rfind(p, 0) == 0; }
@@ -97,7 +96,8 @@ struct SoundDevices {
     }
     ready = ok;
     outputs.clear(); inputs.clear();
-    card = port = ""; delay = 0;
+    late.clear();
+    for (auto& c : cards) for (auto& p : c.ports) if (p.delay != 0) late.push_back({c.name, p.id});
     for (int in = 0; in < 2; in++) {
       auto& to = in ? inputs : outputs;
       std::map<string, bool> shown;  // card and port together
@@ -111,12 +111,10 @@ struct SoundDevices {
           shown[d.card + "\n" + p.id] = true;
           if (p.gone && !(now && active)) continue;  // nothing is plugged in there
           to.push_back({p.label, d.label, iconFor(p.label + p.id + d.name, in), d.name, p.id, d.card, "", now && active});
-          if (!in && now && active) { card = d.card; port = p.id; }
         }
       }
       for (auto& c : cards) for (auto& p : c.ports) {  // sockets another profile of the card would open, such as HDMI
         bool isIn = starts(p.id, "[In]") || p.id.find("input") != string::npos || (p.id.find("output") == string::npos && lower(p.label).find("mic") != string::npos && !starts(p.id, "[Out]"));
-        if (!in && p.id == port && c.name == card) delay = p.delay;
         if (isIn != bool(in) || p.gone || shown[c.name + "\n" + p.id]) continue;
         const Card::Profile* best = nullptr;
         auto worth = [&](const Card::Profile& q) { return (q.sinks && q.sources ? 100000 : 0) + q.rank; };
@@ -143,10 +141,8 @@ struct SoundDevices {
     App::get().exec({"pactl", "set-source-volume", "@DEFAULT_SOURCE@", std::to_string(int(std::lround(std::clamp(v, 0.0, 1.0) * 100))) + "%"});
     App::get().exec({"pactl", "set-source-mute", "@DEFAULT_SOURCE@", off ? "1" : "0"});
   }
-  // Players hold the picture back by what the sound system says the sound still takes. Some hardware takes longer than it admits.
-  void setDelay(double ms) {
-    delay = ms;
-    if (!port.empty()) App::get().exec({"pactl", "set-port-latency-offset", card, port, std::to_string(long(ms * 1000))});
+  void clearDelays() {  // the slider for them is gone again
+    for (auto& [c, p] : late) App::get().exec({"pactl", "set-port-latency-offset", c, p, "0"});
   }
 
  private:

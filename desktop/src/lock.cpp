@@ -46,7 +46,7 @@ class Lock : public LoginView {
  public:
   bool grabbed = false, secure, saving;
   double over = 0;  // how much of the screensaver covers the login picture
-  Scenery scenery;
+  std::unique_ptr<Scene> scenery;
   cairo_surface_t* stage = nullptr;
   long long touched = now(), began = now();
   int fromX = -1, fromY = -1;
@@ -109,7 +109,7 @@ class Lock : public LoginView {
   void paint(Canvas& c) override {
     if (saving) over = std::min(1.0, over + 0.045 * frameStep); else if (secure) over = std::max(0.0, over - 0.05 * frameStep);
     if (over < 1) LoginView::paint(c);
-    if (over <= 0) return;
+    if (over <= 0) { scenery.reset(); return; }  // the next time may bring another one
     if (over < 1) animate();
     // Soft shapes on a screen seen from afar: 1400 pixels across are enough, and keep the processor cool
     double k = std::min(1.0, 1400.0 * double(std::max<size_t>(1, app.screens().size())) / pw);
@@ -119,7 +119,8 @@ class Lock : public LoginView {
       stage = cairo_image_surface_create(CAIRO_FORMAT_RGB24, W, H);
     }
     cairo_t* cr = cairo_create(stage);
-    scenery.paint(cr, W, H, double(now() - began) / 1000);
+    if (!scenery) scenery = makeScene(config::get("saver", "hills"));
+    scenery->paint(cr, W, H, double(now() - began) / 1000);
     cairo_destroy(cr);
     cairo_save(c.cr);
     cairo_scale(c.cr, w / W, h / H);

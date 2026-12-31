@@ -432,6 +432,7 @@ class Viewer : public View {
       else if (s == XK_0) { fit = true; } else if (s == XK_1) setZoom(doc ? 96 / 72.0 : 1 / app.scale);
       else if (s == XK_r) rotate(k.shift ? -1 : 1);
       else if (s == XK_Home) toPage(0); else if (s == XK_End) sy = 1e12;
+      else return false;
       return true;
     }
     if (focus) return true;

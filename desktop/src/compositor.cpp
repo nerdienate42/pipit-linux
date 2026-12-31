@@ -64,8 +64,9 @@ void main() {
 const char* glassShader = "#version 120\n" R"(
 varying vec2 p; uniform sampler2D back; uniform vec2 size; uniform vec4 rect, tint, clipRect;
 uniform float radius, clipRadius, opacity, lens, bezel, rim, vivid, sheen, px;
+uniform vec4 seen;  // the part of the screen that back shows
 )" SDF R"(
-vec3 look(vec2 q) { q = clamp(q, vec2(1.0), size - 1.0); return texture2D(back, vec2(q.x, size.y - q.y) / size).rgb; }
+vec3 look(vec2 q) { q = clamp(q, seen.xy + 1.0, seen.xy + seen.zw - 1.0) - seen.xy; return texture2D(back, vec2(q.x, seen.w - q.y) / seen.zw).rgb; }
 void main() {
   float d = sdf(p, rect, radius);
   float m = clamp(0.5 - d, 0.0, 1.0);
@@ -194,6 +195,12 @@ struct Compositor::Win {
   GLuint oldTex = 0;
   bool oldBound = false;
   int oldW = 0, oldH = 0;
+  // The blurred picture of what is behind its glass. It stays good until something below changes
+  GLuint blurTex = 0, blurFbo = 0;
+  Box blurred;
+  bool blurOk = false;
+  long long glassAt = 0;  // when its glass last took another shape
+  Region changed;
   bool animating() const { return born || dying || morph; }
 };
 
@@ -203,6 +210,16 @@ Compositor::Box Compositor::join(Box a, Box b) {
   return {std::min(a.x1, b.x1), std::min(a.y1, b.y1), std::max(a.x2, b.x2), std::max(a.y2, b.y2)};
 }
 Compositor::Box Compositor::meet(Box a, Box b) { return {std::max(a.x1, b.x1), std::max(a.y1, b.y1), std::min(a.x2, b.x2), std::min(a.y2, b.y2)}; }
+
+void Compositor::Region::add(Box b) {
+  if (b.empty()) return;
+  for (size_t i = 0; i < boxes.size(); i++) {
+    Box& r = boxes[i];
+    if (b.x1 >= r.x1 && b.y1 >= r.y1 && b.x2 <= r.x2 && b.y2 <= r.y2) return;
+    if (!meet(r, b).empty() || boxes.size() >= 5) { b = join(b, r); boxes.erase(boxes.begin() + long(i)); i = size_t(-1); }
+  }
+  boxes.push_back(b);
+}
 
 Compositor::Compositor() = default;
 Compositor::~Compositor() = default;
@@ -278,6 +295,13 @@ bool Compositor::start() {
   if (!content || !shadow || !glass || !down || !up || !copy) return giveUp();
   if (epoxy_has_glx_extension(dpy, app.screen, "GLX_EXT_swap_control")) glXSwapIntervalEXT(dpy, out, software ? 0 : 1);
   else if (epoxy_has_glx_extension(dpy, app.screen, "GLX_MESA_swap_control")) glXSwapIntervalMESA(software ? 0 : 1);
+  if (!software && epoxy_has_glx_extension(dpy, app.screen, "GLX_INTEL_swap_event")) {
+    int base = 0, err = 0;
+    glXQueryExtension(dpy, &err, &base);
+    swapEvent = base + GLX_BufferSwapComplete;
+    glXSelectEvent(dpy, out, GLX_BUFFER_SWAP_COMPLETE_INTEL_MASK);
+    paced = true;
+  }
   glEnableVertexAttribArray(0);
   glEnable(GL_BLEND);
   glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
@@ -290,7 +314,8 @@ bool Compositor::start() {
   captureRoot();
   XMapWindow(dpy, out);
   XMapWindow(dpy, overlay);
-  fprintf(stderr, "perch-wm: compositing with %s%s\n", r.c_str(), software ? " (light effects)" : "");
+  fprintf(stderr, "perch-wm: compositing with %s%s%s\n", r.c_str(), software ? " (light effects)" : "", paced ? ", paced by the screen" : "");
+  XChangeProperty(dpy, app.root, app.atom("_PERCH_GRAPHICS"), app.atom("UTF8_STRING"), 8, PropModeReplace, (const unsigned char*)r.data(), int(r.size()));
   return true;
 }
 
@@ -305,10 +330,16 @@ void Compositor::resize() {
   for (auto& w : wins) if (w->desktop) w->stale = true;
   damageAll();
 }
-void Compositor::damageAll() { damage = {0, 0, W, H}; }
+void Compositor::damageAll() { damage.clear(); damage.add({0, 0, W, H}); changed = damage; }
+void Compositor::hurt(Win& w) { w.changed.add(meet(extent(w), {0, 0, W, H})); }
+bool Compositor::plainGlass() const {
+  string g = config::get("glass", "auto");
+  return software || g == "light" || (g != "full" && lean);
+}
 
 void Compositor::readGlass(Win& w) {
   w.glass.clear();
+  w.glassAt = nowMs();
   XWindow src = w.look.content ? w.look.content : w.id;
   Atom t; int f; unsigned long n, left; unsigned char* d = nullptr;
   if (XGetWindowProperty(dpy, src, app.atom("_PERCH_GLASS"), 0, 512, False, XA_CARDINAL, &t, &f, &n, &left, &d) == Success && d) {
@@ -325,6 +356,8 @@ void Compositor::release(Win& w) {
   if (w.pixmap) XFreePixmap(dpy, w.pixmap);
   if (w.tex) glDeleteTextures(1, &w.tex);
   w.glx = 0; w.pixmap = 0; w.tex = 0; w.stale = true;
+  dropTarget(w.blurTex, w.blurFbo);
+  w.blurOk = false;
 }
 void Compositor::dropOld(Win& w) {
   if (w.oldBound) { glBindTexture(GL_TEXTURE_2D, w.oldTex); glXReleaseTexImageEXT(dpy, w.oldGlx, GLX_FRONT_LEFT_EXT); }
@@ -417,10 +450,10 @@ void Compositor::syncTree() {
       if (auto to = arrivals.find(w->id); to != arrivals.end()) { w->arrive = to->second.how; w->dir = to->second.dir; w->spot = to->second.spot; arrivals.erase(to); }
       silent.erase(w->id);
       morphs.erase(w->id);
-      damage = join(damage, extent(*w));
+      hurt(*w);
     } else if (!mapped && w->mapped) {
       w->mapped = false;
-      damage = join(damage, extent(*w));
+      changed.add(meet(extent(*w), {0, 0, W, H}));
       dropOld(*w);
       auto ex = exits.find(w->id);
       Leave how = w->lock ? Leave::Unlock : ex != exits.end() ? ex->second.how : lk.content || !w->popup ? Leave::Cut : Leave::Fade;
@@ -434,7 +467,8 @@ void Compositor::syncTree() {
         ghost->leave = how;
         ghost->mapped = true;
         w->pixmap = 0; w->glx = 0; w->tex = 0; w->bound = false; w->stale = true;
-        damage = join(damage, extent(*ghost));
+        w->blurTex = w->blurFbo = 0; w->blurOk = false;
+        hurt(*ghost);
         next.push_back(std::move(ghost));
       } else release(*w);
       w->born = 0;
@@ -443,7 +477,7 @@ void Compositor::syncTree() {
       bool looks = lk.radius != w->look.radius || lk.shadow != w->look.shadow || lk.content != w->look.content || lk.cy != w->look.cy;
       w->resized = false;
       if (size || moved || looks) {
-        damage = join(damage, extent(*w));
+        hurt(*w);
         auto go = morphs.find(w->id);
         if ((size || moved) && go != morphs.end()) {
           if (real - go->second < 600 && w->tex && !w->born) {
@@ -461,7 +495,7 @@ void Compositor::syncTree() {
         w->look = lk;
         if (size) release(*w);
         if (looks || size) readGlass(*w);
-        damage = join(damage, extent(*w));
+        hurt(*w);
       }
     }
     next.push_back(std::move(w));
@@ -474,9 +508,7 @@ void Compositor::syncTree() {
     if (o->dying) { next.push_back(std::move(o)); continue; }
     auto ex = exits.find(o->id);
     if (o->mapped && o->tex) {
-      damage = join(damage, extent(*o));
-      dropOld(*o);
-      damage = join(damage, extent(*o));
+      for (int i = 0; i < 2; i++) { changed.add(meet(extent(*o), {0, 0, W, H})); dropOld(*o); }
       if (ex != exits.end() || o->popup || o->lock) {
         o->dying = now; o->born = 0; o->leave = o->lock ? Leave::Unlock : ex != exits.end() ? ex->second.how : Leave::Fade;
         o->damageId = 0;
@@ -502,7 +534,9 @@ void Compositor::tick() {
   long long t = nowMs();
   bool covering = false;  // the lock screen has to be there in time, however slow the machine
   for (auto& w : wins) covering |= w->lock && w->born;
-  if (real) now += std::min<long long>(t - real, covering ? 1000 : software ? 90 : 34); else now = t;
+  double step = double(t - real);
+  if (paced && period > 0) if (double n = std::round(step / period); n >= 1 && n <= 3 && std::abs(step - n * period) < 5) step = n * period;  // whole refreshes, so that motion is even
+  if (real) now += std::min(step, covering ? 1000.0 : software ? 90.0 : 50.0); else now = double(t);
   real = t;
 }
 double Compositor::span(const Win& w) const {
@@ -549,13 +583,25 @@ void Compositor::end(bool on) { tick(); ending = on; endFrom = now; damageAll();
 
 bool Compositor::event(XEvent& e) {
   if (!active) return false;
+  if (paced && e.type == swapEvent) {
+    auto& d = (GLXBufferSwapComplete&)e;
+    if (d.drawable != out) return true;
+    awaiting = false;
+    missed = 0;
+    if (long long ust = d.ust; ust > 0) {
+      double gap = double(ust - lastUst) / 1000;
+      if (gap > 3 && gap < 45 && (!period || gap < period * 1.3)) period = period ? period * 0.95 + gap * 0.05 : gap;
+      lastUst = ust;
+    }
+    return true;
+  }
   if (e.type == damageBase + XDamageNotify) {
     auto& d = (XDamageNotifyEvent&)e;
     for (auto& w : wins)
       if (w->damageId == d.damage) {
         w->stale = true;
         if (w->desktop && fading) holdUntil = std::min(holdUntil, nowMs() + 80);
-        damage = join(damage, {w->x + d.area.x, w->y + d.area.y, w->x + d.area.x + d.area.width, w->y + d.area.y + d.area.height});
+        w->changed.add(meet({w->x + d.area.x, w->y + d.area.y, w->x + d.area.x + d.area.width, w->y + d.area.y + d.area.height}, {0, 0, W, H}));
       }
     return true;
   }
@@ -571,9 +617,14 @@ bool Compositor::event(XEvent& e) {
     case PropertyNotify:
       if (e.xproperty.atom == app.atom("_PERCH_GLASS"))
         for (auto& w : wins) if ((w->id == e.xproperty.window || w->look.content == e.xproperty.window) && !w->dying) {
-          damage = join(damage, extent(*w));
+          vector<GlassRegion> old = w->glass;
           readGlass(*w);
-          damage = join(damage, extent(*w));
+          int m = app.px(44);  // the panes that changed, with their shadows
+          for (auto* v : {&old, &w->glass}) for (size_t i = 0; i < v->size(); i++) {
+            auto& g = (*v)[i];
+            if (old.size() == w->glass.size() && !memcmp(&old[i], &w->glass[i], sizeof g)) continue;
+            w->changed.add(meet({w->x + g.x - m, w->y + g.y - m, w->x + g.x + g.w + m, w->y + g.y + g.h + m}, {0, 0, W, H}));
+          }
         }
       break;
   }
@@ -607,6 +658,32 @@ void Compositor::blur(Box a, unsigned source) {
   glEnable(GL_BLEND);
   glBindFramebuffer(GL_FRAMEBUFFER, sceneFbo);
   glViewport(0, 0, W, H);
+}
+
+Compositor::Box Compositor::glassNeed(const Win& w) const {
+  Box a;
+  if (plainGlass()) return a;
+  for (auto& g : w.glass) if (Glass(g.material) != Glass::Sidebar) a = join(a, {w.x + g.x, w.y + g.y, w.x + g.x + g.w, w.y + g.y + g.h});
+  if (a.empty()) return a;
+  if (w.animating() || real - w.glassAt < 700) a = join(a, {w.x, w.y, w.x + w.w, w.y + w.h});  // it moves: once for every place it will come to
+  int m = app.px(40);
+  a = meet({a.x1 - m, a.y1 - m, a.x2 + m, a.y2 + m}, {0, 0, W, H});
+  return {a.x1 & ~1, a.y1 & ~1, a.x2, a.y2};
+}
+void Compositor::keepBlur(Win& w, Box a) {
+  blur(a, sceneTex);
+  int tw = (a.x2 - a.x1 + 1) / 2, th = (a.y2 - a.y1 + 1) / 2;
+  Box had = w.blurred;
+  if (!w.blurTex || (had.x2 - had.x1 + 1) / 2 != tw || (had.y2 - had.y1 + 1) / 2 != th) makeTarget(w.blurTex, w.blurFbo, tw, th);
+  glDisable(GL_SCISSOR_TEST);
+  glBindFramebuffer(GL_READ_FRAMEBUFFER, blurFbo[0]);
+  glBindFramebuffer(GL_DRAW_FRAMEBUFFER, w.blurFbo);
+  int x = a.x1 / 2, y = H / 2 - a.y1 / 2 - th;
+  glBlitFramebuffer(x, y, x + tw, y + th, 0, 0, tw, th, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+  glEnable(GL_SCISSOR_TEST);
+  glBindFramebuffer(GL_FRAMEBUFFER, sceneFbo);
+  w.blurred = {a.x1, a.y1, a.x1 + 2 * tw, a.y1 + 2 * th};
+  w.blurOk = true;
 }
 
 // The desktop picture, blurred once. Sidebars use it always; everything does when drawing in software.
@@ -687,32 +764,27 @@ void Compositor::draw(Win& w, Box clip) {
     set(shadow, "size", W, H); set(shadow, "rect", s.x, s.y, s.w, s.h); set(shadow, "radius", sr);
     set(shadow, "sigma", sigma); set(shadow, "drop", drop); set(shadow, "strength", strength * a);
     double m = sigma * 3.2 + drop;
-    quad(s.x - m, s.y - m, s.w + 2 * m, s.h + 2 * m);
+    // Only around the window: there is nothing to see beneath it
+    double in = std::ceil(sr) + 1, y1 = s.y + in, y2 = s.y + s.h - in;
+    if (y2 <= y1 || s.w <= 2 * in) return quad(s.x - m, s.y - m, s.w + 2 * m, s.h + 2 * m);
+    quad(s.x - m, s.y - m, s.w + 2 * m, m + in); quad(s.x - m, y2, s.w + 2 * m, m + in);
+    quad(s.x - m, y1, m + in, y2 - y1); quad(s.x + s.w - in, y1, m + in, y2 - y1);
   };
   if (w.look.shadow > 0) castShadow(r, rad, (t.dark ? 0.62 : 0.40) * (0.55 + 0.45 * w.look.shadow), (10 + 7 * w.look.shadow) * k, (7 + 9 * w.look.shadow) * k);
   for (auto& g : w.glass) if (g.shadow) castShadow(place(w.x + g.x, w.y + g.y, g.w, g.h), g.radius * z, t.dark ? 0.45 : 0.24, 12 * k, 7 * k);
 
   if (!w.glass.empty()) {
-    bool live = false;
-    Box area;
-    for (auto& g : w.glass) if (Glass(g.material) != Glass::Sidebar) {
-      live = !software;
-      Rect q = place(w.x + g.x, w.y + g.y, g.w, g.h);
-      area = join(area, {int(q.x), int(q.y), int(q.x + q.w) + 1, int(q.y + q.h) + 1});
-    }
-    if (live) {
-      int m = app.px(40);
-      area = meet({area.x1 - m, area.y1 - m, area.x2 + m, area.y2 + m}, {0, 0, W, H});
-      if (!area.empty()) blur(area, sceneTex);
-      scissor(clip);
-    }
+    bool live = !plainGlass();
+    if (live && !w.blurOk) { if (Box need = glassNeed(w); !need.empty()) { keepBlur(w, need); scissor(clip); } }
     glUseProgram(glass);
     set(glass, "size", W, H); set(glass, "opacity", a); set(glass, "px", std::max(1.0, std::round(k)));
     set(glass, "clipRect", r.x, r.y, r.w, r.h); set(glass, "clipRadius", veil ? 0 : rad);
     for (auto& g : w.glass) {
       Glass m = Glass(g.material);
       Rect q = m == Glass::Scrim ? Rect{double(w.x + g.x), double(w.y + g.y), double(g.w), double(g.h)} : place(w.x + g.x, w.y + g.y, g.w, g.h);
-      glBindTexture(GL_TEXTURE_2D, live && m != Glass::Sidebar ? blurTex[0] : wallTex);
+      bool own = live && m != Glass::Sidebar && w.blurTex;
+      glBindTexture(GL_TEXTURE_2D, own ? w.blurTex : wallTex);
+      if (own) set(glass, "seen", w.blurred.x1, w.blurred.y1, w.blurred.x2 - w.blurred.x1, w.blurred.y2 - w.blurred.y1); else set(glass, "seen", 0, 0, W, H);
       Color tint = t.dark ? rgb(0x1A1A20, 0.52) : rgb(0xFFFFFF, 0.50);
       double lens = 0, rim = 0, vivid = 1.5, sheen = 0;
       switch (m) {
@@ -754,8 +826,33 @@ void Compositor::preview(bool show, int x, int y, int w, int h) {
   damageAll();
 }
 
+// Old graphics chips cannot blur what is behind the glass sixty times a second. Then the glass shows the blurred wallpaper alone
+void Compositor::judge(bool moving, double took) {
+  if (software || lean || config::get("glass", "auto") != "auto") return;
+  if (!moving || took > 200) { frameRun = 0; tookSum = 0; return; }
+  if (frameRun++ < 2) return;  // the first ones wait for programs that draw themselves
+  tookSum += took;
+  if (frameRun < 14) return;
+  double mean = tookSum / (frameRun - 2);
+  frameRun = 0; tookSum = 0;
+  slowRun = mean > (period > 0 ? period * 1.55 : 26) ? slowRun + 1 : std::max(0, slowRun - 1);
+  if (slowRun < 4) return;
+  fprintf(stderr, "perch-wm: %.0f ms a frame, going on with light glass\n", mean);
+  lean = true;
+  app.later([this] { crossfade(false); });
+}
+
 void Compositor::frame() {
   if (!active) return;
+  if (paced && awaiting) {
+    long long wait = nowMs() - swapped;
+    if (wait < 100) {
+      if (!scheduled) { scheduled = true; app.timer(int(101 - wait), [this] { scheduled = false; }); }
+      return;
+    }
+    awaiting = false;  // the screen may be asleep, or nobody tells us after all
+    if (++missed > 20) paced = false;
+  }
   tick();
   if (treeDirty) syncTree();
   bool moving = false;
@@ -767,7 +864,7 @@ void Compositor::frame() {
   }
   for (size_t i = 0; i < wins.size(); i++) {
     Win& w = *wins[i];
-    if (w.animating()) damage = join(damage, extent(w)), moving = true;
+    if (w.animating()) hurt(w), moving = true;
   }
   if (pre.on || pre.a > 0) {
     frameStep = std::clamp((real - lastFrame) / 15.0, 0.1, 3.0);
@@ -777,13 +874,15 @@ void Compositor::frame() {
     if (pre.on) { pre.x = approach(pre.x, pre.tx, 0.3); pre.y = approach(pre.y, pre.ty, 0.3); pre.w = approach(pre.w, pre.tw, 0.3); pre.h = approach(pre.h, pre.th, 0.3); }
     if (before != pre.a + pre.x + pre.y + pre.w + pre.h || (!pre.on && pre.a > 0)) { damageAll(); moving = true; }
   }
-  damage = meet(damage, {0, 0, W, H});
-  if (damage.empty() && !fading && !ending) return;
-  const int least = software ? 11 : 6;
+  bool any = !damage.empty() || !changed.empty() || fading || ending;
+  for (auto& w : wins) any |= !w->changed.empty();
+  if (!any) { frameRun = 0; return; }
+  const int least = software ? 11 : paced ? 3 : 6;
   if (real - lastFrame < least) {  // at most one frame per refresh, however fast programs draw
     if (!scheduled) { scheduled = true; app.timer(int(least + 1 - (real - lastFrame)), [this] { scheduled = false; }); }
     return;
   }
+  judge(moving, double(real - lastFrame));
   lastFrame = real;
   for (auto& w : wins) {
     if (!w->mapped || w->inputOnly) continue;
@@ -793,51 +892,55 @@ void Compositor::frame() {
   glEnable(GL_SCISSOR_TEST);
   for (auto& w : wins) if (w->mapped && w->desktop && w->stale) updateWallpaperBlur(*w);
 
-  // Glass shows what is behind it, blurred: if that changed anywhere near, the whole pane must be redrawn
-  Box d = damage;
-  for (bool grew = true; grew;) {
-    grew = false;
-    for (auto& w : wins) {
-      if (!w->mapped || w->inputOnly) continue;
-      for (auto& g : w->glass) {
-        int m = Glass(g.material) == Glass::Sidebar || software ? 0 : app.px(80);
-        Box b = meet({w->x + g.x - m, w->y + g.y - m, w->x + g.x + g.w + m, w->y + g.y + g.h + m}, {0, 0, W, H}), i = meet(b, d);
-        if (i.empty()) continue;
-        Box j = m ? join(b, d) : d;
-        if (memcmp(&j, &d, sizeof d)) { d = j; grew = true; }
+  // From the bottom up: what changed, and which glass has to look at it again. Only then is what lies behind it blurred anew
+  for (auto& w : wins) {
+    if (!w->mapped || w->inputOnly) { w->changed.clear(); continue; }
+    if (Box need = glassNeed(*w); !need.empty()) {
+      Box g = {need.x1 - app.px(12), need.y1 - app.px(12), need.x2 + app.px(12), need.y2 + app.px(12)}, has = w->blurred;
+      bool holds = need.x1 >= has.x1 && need.y1 >= has.y1 && need.x2 <= has.x2 && need.y2 <= has.y2;
+      if (!w->blurOk || !holds || changed.touches(g)) {
+        w->blurOk = false;
+        int m = app.px(40);
+        damage.add(meet({need.x1 - m, need.y1 - m, need.x2 + m, need.y2 + m}, {0, 0, W, H}));
+        changed.add(need);
       }
     }
+    changed.add(w->changed);
+    w->changed.clear();
   }
-  damage = {};
-  // Start at the topmost window that hides everything below
-  size_t first = 0;
-  for (size_t i = wins.size(); i--;) {
-    Win& w = *wins[i];
-    if (w.mapped && !w.inputOnly && (w.depth == 24 || w.desktop) && !w.animating() && w.look.radius == 0 && w.x <= d.x1 && w.y <= d.y1 && w.x + w.w >= d.x2 && w.y + w.h >= d.y2) { first = i; break; }
-  }
+  damage.add(changed);
+  Region drawn = damage;
+  damage.clear(); changed.clear();
   const Win* lock = nullptr;
-  for (auto& w : wins) if (w->mapped && w->lock) { if (!w->animating()) lock = w.get(); first = 0; }  // alone, except while it comes and goes
+  for (auto& w : wins) if (w->mapped && w->lock && !w->animating()) lock = w.get();  // alone, except while it comes and goes
   if (lock && !waking) fading = false;
-  if (!d.empty()) {  // while only colours fade, the scene itself stays as it is
-  glBindFramebuffer(GL_FRAMEBUFFER, sceneFbo);
-  glViewport(0, 0, W, H);
-  scissor(d);
-  if (!first) { Color c = rgb(0x1B2030); glClearColor(float(c.r), float(c.g), float(c.b), 1); glClear(GL_COLOR_BUFFER_BIT); }
-  for (size_t i = first; i < wins.size(); i++) {
-    Win& w = *wins[i];
-    if (!w.mapped || w.inputOnly || (lock && &w != lock) || meet(extent(w), d).empty()) continue;
-    draw(w, d);
-  }
-  if (pre.a > 0.01 && !lock) {
-    Color ac = theme().accent;
-    glUseProgram(glass);
-    glBindTexture(GL_TEXTURE_2D, wallTex);
-    set(glass, "size", W, H); set(glass, "opacity", pre.a * 0.42); set(glass, "px", 2 * app.scale); set(glass, "clipRadius", 0);
-    double g = 5 * app.scale;
-    set(glass, "rect", pre.x + g, pre.y + g, pre.w - 2 * g, pre.h - 2 * g); set(glass, "radius", 14 * app.scale); set(glass, "tint", ac.r, ac.g, ac.b, 0.45);
-    set(glass, "vivid", 1.4); set(glass, "sheen", 0.1); set(glass, "lens", 0); set(glass, "bezel", 18); set(glass, "rim", 1.4);
-    quad(pre.x, pre.y, pre.w, pre.h);
-  }
+  for (Box d : drawn.boxes) {  // while only colours fade, the scene itself stays as it is
+    // Start at the topmost window that hides everything below
+    size_t first = 0;
+    if (!lock) for (size_t i = wins.size(); i--;) {
+      Win& w = *wins[i];
+      if (w.mapped && !w.inputOnly && (w.depth == 24 || w.desktop) && !w.animating() && !(w.desktop && nudging) && w.look.radius == 0 && w.x <= d.x1 && w.y <= d.y1 && w.x + w.w >= d.x2 && w.y + w.h >= d.y2) { first = i; break; }
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, sceneFbo);
+    glViewport(0, 0, W, H);
+    scissor(d);
+    if (!first) { Color c = rgb(0x1B2030); glClearColor(float(c.r), float(c.g), float(c.b), 1); glClear(GL_COLOR_BUFFER_BIT); }
+    for (size_t i = first; i < wins.size(); i++) {
+      Win& w = *wins[i];
+      if (!w.mapped || w.inputOnly || (lock && &w != lock) || meet(extent(w), d).empty()) continue;
+      draw(w, d);
+    }
+    if (pre.a > 0.01 && !lock) {
+      Color ac = theme().accent;
+      glUseProgram(glass);
+      glBindTexture(GL_TEXTURE_2D, wallTex);
+      set(glass, "seen", 0, 0, W, H);
+      set(glass, "size", W, H); set(glass, "opacity", pre.a * 0.42); set(glass, "px", 2 * app.scale); set(glass, "clipRadius", 0);
+      double g = 5 * app.scale;
+      set(glass, "rect", pre.x + g, pre.y + g, pre.w - 2 * g, pre.h - 2 * g); set(glass, "radius", 14 * app.scale); set(glass, "tint", ac.r, ac.g, ac.b, 0.45);
+      set(glass, "vivid", 1.4); set(glass, "sheen", 0.1); set(glass, "lens", 0); set(glass, "bezel", 18); set(glass, "rim", 1.4);
+      quad(pre.x, pre.y, pre.w, pre.h);
+    }
   }
   // Show it
   glBindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -858,23 +961,35 @@ void Compositor::frame() {
     moving = true;
   }
   if (gain > 0 && gain < 1) moving = true;
-  bool part = software && sub && !resizing && !fading && !ending;
-  if (part) scissor(d); else glScissor(0, 0, W, H);
+  static bool ages = !software && epoxy_has_glx_extension(dpy, app.screen, "GLX_EXT_buffer_age");
+  bool still = !resizing && !fading && !ending, part = software && sub && still;
+  Region show;
+  if (part) show = drawn;
+  else if (unsigned age = 0; ages && still && (glXQueryDrawable(dpy, out, GLX_BACK_BUFFER_AGE_EXT, &age), age > 0 && age <= 4)) {
+    show = drawn;  // this buffer still holds the picture of some frames ago
+    for (unsigned i = 0; i + 1 < age; i++) show.add(past[i]);
+  } else show.add({0, 0, W, H});
+  for (int i = 3; i > 0; i--) past[i] = std::move(past[i - 1]);
+  past[0] = still ? drawn : Region{{{0, 0, W, H}}};
   glDisable(GL_BLEND);
   glUseProgram(copy);
   glBindTexture(GL_TEXTURE_2D, sceneTex);
   set(copy, "size", W, H); set(copy, "alpha", 1); set(copy, "gain", gain);
-  quad(0, 0, W, H);
+  for (Box d : show.boxes) { scissor(d); quad(0, 0, W, H); }
   glEnable(GL_BLEND);
   if (left > 0) { glBindTexture(GL_TEXTURE_2D, beforeTex); set(copy, "alpha", left); quad(0, 0, W, H); }
-  if (part) { glXCopySubBufferMESA(dpy, out, d.x1, H - d.y2, d.x2 - d.x1, d.y2 - d.y1); glFlush(); } else glXSwapBuffers(dpy, out);
+  if (part) { for (Box d : show.boxes) glXCopySubBufferMESA(dpy, out, d.x1, H - d.y2, d.x2 - d.x1, d.y2 - d.y1); glFlush(); }
+  else {
+    glXSwapBuffers(dpy, out);
+    if (paced) { awaiting = true; swapped = nowMs(); }
+  }
   if (resizing) { resizing--; damageAll(); }
 
   for (size_t i = 0; i < wins.size(); i++) {
     Win& w = *wins[i];
-    if (w.born && now - w.born > span(w)) { damage = join(damage, extent(w)); w.born = 0; w.arrive = Arrive::Open; moving = true; }
-    if (w.morph && now - w.morph > MorphTime) { damage = join(damage, extent(w)); dropOld(w); moving = true; }
-    if (w.dying && now - w.dying > span(w)) { damage = join(damage, extent(w)); release(w); wins.erase(wins.begin() + i--); moving = true; }
+    if (w.born && now - w.born > span(w)) { hurt(w); w.born = 0; w.arrive = Arrive::Open; moving = true; }
+    if (w.morph && now - w.morph > MorphTime) { hurt(w); dropOld(w); moving = true; }
+    if (w.dying && now - w.dying > span(w)) { changed.add(meet(extent(w), {0, 0, W, H})); release(w); wins.erase(wins.begin() + i--); moving = true; }
   }
-  if ((moving || !damage.empty()) && !scheduled) { scheduled = true; app.timer(software ? 12 : 2, [this] { scheduled = false; }); }
+  if ((moving || !damage.empty() || !changed.empty()) && !scheduled) { scheduled = true; app.timer(software ? 12 : paced ? 100 : 2, [this] { scheduled = false; }); }
 }

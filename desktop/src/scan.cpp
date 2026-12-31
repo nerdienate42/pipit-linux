@@ -191,7 +191,7 @@ class Scanner : public View {
   bool key(const Key& k) override {
     if (dialog.key(this, k) || chooser.key(this, k) || printer.key(this, k)) return true;
     KeySym s = k.sym >= XK_A && k.sym <= XK_Z ? k.sym + 32 : k.sym;
-    if (k.ctrl) { if (s == XK_s) save(); else if (s == XK_p) print(); else if (s == XK_w || s == XK_q) closeRequest(); return true; }
+    if (k.ctrl) { if (s == XK_s) save(); else if (s == XK_p) print(); else if (s == XK_w || s == XK_q) closeRequest(); else return false; return true; }
     if (s == XK_Return) scan(); else if (s == XK_Delete) removePage();
     else if (s == XK_Left || s == XK_Up) current = std::max(pages.empty() ? -1 : 0, current - 1); else if (s == XK_Right || s == XK_Down) current = std::min(int(pages.size()) - 1, current + 1);
     return true;

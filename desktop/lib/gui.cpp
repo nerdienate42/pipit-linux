@@ -1,6 +1,7 @@
 #include "perch.h"
 #include <X11/Xatom.h>
 #include <X11/cursorfont.h>
+#include <X11/extensions/XShm.h>
 #include <X11/extensions/shape.h>
 #include <algorithm>
 #include <cairo/cairo-xlib.h>
@@ -8,6 +9,8 @@
 #include <cstring>
 #include <ctime>
 #include <pango/pangocairo.h>
+#include <sys/ipc.h>
+#include <sys/shm.h>
 
 namespace perch {
 
@@ -155,6 +158,79 @@ void Canvas::unclip() { cairo_restore(cr); clips.pop_back(); }
 
 // ---------------------------------------------------------------- window
 
+// Windows are drawn in memory, and only the part that differs from the last time goes to the X server. That spares old
+// graphics chips most of the work: hovering over a button costs a button, not a window.
+struct View::Picture {
+  int w, h;
+  vector<unsigned> drawn;   // the new picture
+  unsigned* sent = nullptr; // what the server has
+  vector<unsigned> own;     // its memory, where none can be shared with the server
+  cairo_surface_t* surface = nullptr;
+  XImage* image = nullptr;
+  XShmSegmentInfo shm{};
+  bool shared = false, whole = true;
+  static inline bool refused = false;
+
+  Picture(int w_, int h_, Visual* v, int depth) : w(w_), h(h_), drawn(size_t(w_) * h_) {
+    Display* d = App::get().dpy;
+    surface = cairo_image_surface_create_for_data((unsigned char*)drawn.data(), CAIRO_FORMAT_ARGB32, w, h, w * 4);
+    if (!refused && XShmQueryExtension(d) && (image = XShmCreateImage(d, v, unsigned(depth), ZPixmap, nullptr, &shm, unsigned(w), unsigned(h)))) {
+      shm.shmid = shmget(IPC_PRIVATE, size_t(w) * h * 4, IPC_CREAT | 0600);
+      void* at = shm.shmid < 0 ? (void*)-1 : shmat(shm.shmid, nullptr, 0);
+      if (at != (void*)-1) {
+        shm.shmaddr = image->data = (char*)at;
+        shm.readOnly = True;
+        static bool failed;
+        failed = false;
+        XSync(d, False);
+        auto old = XSetErrorHandler([](Display*, XErrorEvent*) { failed = true; return 0; });
+        XShmAttach(d, &shm);
+        XSync(d, False);
+        XSetErrorHandler(old);
+        shared = !failed;
+        if (!shared) { shmdt(at); refused = true; }
+      } else refused = true;
+      if (shm.shmid >= 0) shmctl(shm.shmid, IPC_RMID, nullptr);  // goes once both sides have let go
+      if (shared) sent = (unsigned*)at;
+      else { image->data = nullptr; XDestroyImage(image); }
+    }
+    if (!shared) {
+      own.resize(size_t(w) * h);
+      sent = own.data();
+      image = XCreateImage(d, v, unsigned(depth), ZPixmap, 0, (char*)sent, unsigned(w), unsigned(h), 32, w * 4);
+    }
+  }
+  ~Picture() {
+    cairo_surface_destroy(surface);
+    if (shared) { XShmDetach(App::get().dpy, &shm); XSync(App::get().dpy, False); shmdt(shm.shmaddr); }
+    image->data = nullptr;
+    XDestroyImage(image);
+  }
+  void send(XWindow win) {
+    int x1 = 0, y1 = 0, x2 = w, y2 = h;
+    if (!whole) {
+      auto same = [&](int y) { return !memcmp(&drawn[size_t(y) * w], sent + size_t(y) * w, size_t(w) * 4); };
+      while (y1 < h && same(y1)) y1++;
+      if (y1 == h) return;
+      while (same(y2 - 1)) y2--;
+      x1 = w; x2 = 0;
+      for (int y = y1; y < y2; y++) {
+        const unsigned *a = &drawn[size_t(y) * w], *b = sent + size_t(y) * w;
+        for (int x = 0; x < x1; x++) if (a[x] != b[x]) { x1 = x; break; }
+        for (int x = w; x > x2; x--) if (a[x - 1] != b[x - 1]) { x2 = x; break; }
+      }
+    }
+    whole = false;
+    for (int y = y1; y < y2; y++) memcpy(sent + size_t(y) * w + x1, &drawn[size_t(y) * w + x1], size_t(x2 - x1) * 4);
+    Display* d = App::get().dpy;
+    static std::map<int, GC> gcs;  // one for each depth
+    GC& gc = gcs[image->depth];
+    if (!gc) gc = XCreateGC(d, win, 0, nullptr);
+    if (shared) XShmPutImage(d, win, gc, image, x1, y1, x1, y1, unsigned(x2 - x1), unsigned(y2 - y1), False);
+    else XPutImage(d, win, gc, image, x1, y1, x1, y1, unsigned(x2 - x1), unsigned(y2 - y1));
+  }
+};
+
 View::View(const string& title, double lw, double lh, Kind k, int x, int y) : px(x), py(y), kind(k) {
   App& a = App::get();
   w = lw; h = lh;
@@ -228,6 +304,7 @@ void View::hide() {
   Display* d = App::get().dpy;
   if (kind == Popup) { XUngrabPointer(d, CurrentTime); XUngrabKeyboard(d, CurrentTime); }
   XUnmapWindow(d, xid);
+  picture.reset();
 }
 void View::grabInput() {
   Display* d = App::get().dpy;
@@ -272,23 +349,29 @@ void View::repaint() {
   wheels.clear();
   glassNow.clear();
   App& a = App::get();
-  cairo_t* cr = cairo_create(surface);
-  cairo_push_group_with_content(cr, CAIRO_CONTENT_COLOR_ALPHA);
+  Visual* vis = a.argb ? a.argb : a.visual;
+  const int depth = a.argb ? 32 : DefaultDepth(a.dpy, a.screen);
+  bool direct = depth < 24 || depth == 30 || vis->red_mask != 0xFF0000;  // an unusual screen: cairo converts
+  if (direct) picture.reset();
+  else if (!picture || picture->w != pw || picture->h != ph) { picture.reset(); picture = std::make_unique<Picture>(pw, ph, vis, depth); }
+  cairo_t* cr = cairo_create(direct ? surface : picture->surface);
+  if (direct) cairo_push_group_with_content(cr, CAIRO_CONTENT_COLOR_ALPHA);
+  else { std::fill(picture->drawn.begin(), picture->drawn.end(), 0u); cairo_surface_mark_dirty(picture->surface); }
   cairo_scale(cr, a.scale, a.scale);
   Canvas c(cr, this);
   if (!a.composited && kind == Normal) c.fill({0, 0, w, h}, theme().bg);
   paint(c);
-  cairo_pop_group_to_source(cr);
-  cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
+  if (direct) { cairo_pop_group_to_source(cr); cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE); }
   publish();
   if (unmapped) {  // only now, so that an animation never starts with an empty window
     unmapped = false;
-    cairo_surface_flush(surface);
     if (kind == Popup) XMapRaised(a.dpy, xid); else XMapWindow(a.dpy, xid);
+    if (picture) picture->whole = true;
   }
-  cairo_paint(cr);
+  if (direct) cairo_paint(cr);
   cairo_destroy(cr);
-  cairo_surface_flush(surface);
+  if (direct) cairo_surface_flush(surface);
+  else { cairo_surface_flush(picture->surface); picture->send(xid); }
 }
 void View::publish() {
   App& a = App::get();
@@ -345,7 +428,7 @@ void View::dispatch(XEvent& e) {
   App& a = App::get();
   double s = a.scale;
   switch (e.type) {
-    case Expose: dirty = true; break;
+    case Expose: dirty = true; if (picture) picture->whole = true; break;
     case ConfigureNotify: {
       while (XCheckTypedWindowEvent(a.dpy, xid, ConfigureNotify, &e)) {}
       if (e.xconfigure.width != pw || e.xconfigure.height != ph) {
@@ -400,7 +483,7 @@ void View::dispatch(XEvent& e) {
         }
         if (focus->key(k)) break;
       }
-      key(k);
+      if (!key(k) && (k.ctrl || k.alt || k.super) && !IsModifierKey(k.sym) && k.sym) chime("error");
       break;
     }
     case ButtonPress: case ButtonRelease: case MotionNotify: {

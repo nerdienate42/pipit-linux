@@ -148,7 +148,7 @@ class View {
   TextField* focus = nullptr;
 
   virtual void paint(Canvas& c) = 0;
-  virtual bool key(const Key&) { return false; }
+  virtual bool key(const Key&) { return false; }  // false: it means nothing here. For a shortcut the user hears that
   virtual void mouse(const Mouse&) {}
   virtual void resized() {}
   virtual vector<AppMenu> menus() { return {}; }  // shown in the menu bar while the window has focus
@@ -201,6 +201,8 @@ class View {
   vector<WheelZone> wheels;
   Action dragging;
   cairo_surface_t* surface = nullptr;
+  struct Picture;                                       // what is drawn, and what the screen has already
+  std::unique_ptr<Picture> picture;
   XIC ic = nullptr;
   Time lastClick = 0;
   int clicks = 0, lastButton = 0;
@@ -302,6 +304,10 @@ string lower(string s);
 double approach(double now, double target, double rate);  // one animation step, snaps when close
 extern double frameStep;  // how long the current step is, in units of 15 ms, so that speed does not depend on the frame rate
 bool liveSession();       // running from the USB stick or disc
+
+void chime(const string& sound);  // notify, error, alarm, volume or camera; nothing if the user turned them off
+// Tells the user something through the notification centre. open: what a click opens, a file or "app:" and a command
+void notify(const string& title, const string& text, const string& icon, const string& open = "");
 
 struct Sound { double volume = 0; bool muted = false, ok = false; bool operator==(const Sound&) const = default; };
 void readSound(std::function<void(Sound)> f);

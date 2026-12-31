@@ -4,6 +4,7 @@
 #include <X11/extensions/Xdamage.h>
 
 using perch::XWindow;
+using std::vector;
 
 struct Look {               // how the window manager wants a top-level window drawn
   double radius = 0;        // rounded corners of the whole window
@@ -42,6 +43,15 @@ class Compositor {
   struct Box { int x1 = 0, y1 = 0, x2 = 0, y2 = 0; bool empty() const { return x2 <= x1 || y2 <= y1; } };
   static Box join(Box a, Box b);
   static Box meet(Box a, Box b);
+  // A few boxes that never overlap
+  struct Region {
+    vector<Box> boxes;
+    void add(Box b);
+    void add(const Region& r) { for (auto& b : r.boxes) add(b); }
+    bool touches(Box b) const { for (auto& r : boxes) if (!meet(r, b).empty()) return true; return false; }
+    bool empty() const { return boxes.empty(); }
+    void clear() { boxes.clear(); }
+  };
   void syncTree();
   void readGlass(Win& w);
   void bind(Win& w);
@@ -51,6 +61,11 @@ class Compositor {
   Box extent(const Win& w) const;
   void draw(Win& w, Box clip);
   void blur(Box area, unsigned source);
+  Box glassNeed(const Win& w) const;     // what the live glass of a window looks at, empty without any
+  void keepBlur(Win& w, Box area);
+  void hurt(Win& w);                     // the window looks different everywhere it reaches
+  void judge(bool moving, double took);  // whether the graphics chip keeps up
+  bool plainGlass() const;
   void updateWallpaperBlur(Win& w);
   void scissor(Box b);
   void resize();
@@ -64,15 +79,23 @@ class Compositor {
   void tick();
   void captureRoot();
   bool primed = false, waking = false, fading = false, ending = false;
-  long long real = 0, now = 0, fadeFrom = 0, holdUntil = 0, endFrom = 0, started = 0;  // now: the clock of the animations
+  double now = 0;                        // the clock of the animations
+  long long real = 0, fadeFrom = 0, holdUntil = 0, endFrom = 0, started = 0;
   bool nudging = false;
   int nudgeDir = 0;
   long long nudgeFrom = 0;
   std::map<XWindow, bool> silent;
   std::map<XWindow, long long> morphs;
-  Box damage;
+  Region damage, changed;                // damage: to be drawn anew. changed: at the very bottom, for everybody
+  Region past[4];                        // what the last frames drew, for the older buffers of the screen
   int W = 0, H = 0, damageBase = 0;
   long long lastFrame = 0;
   bool scheduled = false;
+  // Frames keep to the beat of the screen: the next one is drawn once the last one is seen
+  bool paced = false, awaiting = false;
+  int swapEvent = 0, missed = 0, slowRun = 0, frameRun = 0;
+  long long swapped = 0, lastUst = 0;
+  double period = 0, tookSum = 0;
+  bool lean = false;                     // too slow for live glass
   struct { bool on = false; double x = 0, y = 0, w = 0, h = 0, a = 0; int tx = 0, ty = 0, tw = 0, th = 0; } pre;
 };

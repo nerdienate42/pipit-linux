@@ -1094,6 +1094,10 @@ int main() {
   repoll();
   resound();
   restoreSound();
+  if (config::get("sounddelays") != "gone") app.timer(9000, [] {
+    static SoundDevices d;
+    d.read([] { if (d.ready) { d.clearDelays(); config::set("sounddelays", "gone"); } });
+  });
   app.timer(8000, [] { resound(); });
   bool pending = false;
   auto refresh = [&] {
