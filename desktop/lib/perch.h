@@ -307,6 +307,7 @@ struct Sound { double volume = 0; bool muted = false, ok = false; bool operator=
 void readSound(std::function<void(Sound)> f);
 void applySound(double volume, bool muted);  // sets it and remembers it for the next login
 void rememberSound(const Sound& s);          // after the volume keys
+void hasPassword(std::function<void(bool)> f);  // whether this user has one, so that a lock can be opened again
 void restoreSound();                         // once per session, when a sound device is there
 
 }  // namespace perch

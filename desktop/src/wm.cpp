@@ -112,7 +112,7 @@ Box workArea(const App::Screen& s) {
     if (!f.dock) continue;
     ::Window unused; int wx, wy; unsigned ww, wh, bw, dp;
     if (!XGetGeometry(dpy, f.win, &unused, &wx, &wy, &ww, &wh, &bw, &dp)) continue;
-    if (wx + int(ww) <= s.x || wx >= s.x + s.w) continue;
+    if (wx + int(ww) <= s.x || wx >= s.x + s.w || wy + int(wh) <= s.y || wy >= s.y + s.h) continue;  // it stands on another monitor
     if (f.strut[3]) b.h = std::min(b.h, std::max(100, H - int(f.strut[3]) - b.y));
     if (f.strut[2] && f.strut[2] > s.y) { int d = int(f.strut[2]) - b.y; b.y += d; b.h -= d; }
     if (f.strut[0] && f.strut[0] > s.x) { int d = int(f.strut[0]) - b.x; b.x += d; b.w -= d; }
@@ -417,6 +417,26 @@ void setMode(Client* c, bool maxi, bool full, Snap snap, const App::Screen* on =
   drawFrame(c);
 }
 void toggleMax(Client* c) { setMode(c, !c->maximized, false, None_); }
+
+// To the next monitor, at the same place and as large as it fits there
+void toDisplay(Client* c, int dir) {
+  auto all = app.screens();
+  if (all.size() < 2) return;
+  std::stable_sort(all.begin(), all.end(), [](auto& a, auto& b) { return a.x + a.w / 2 != b.x + b.w / 2 ? a.x + a.w / 2 < b.x + b.w / 2 : a.y < b.y; });
+  App::Screen s = screenOf(c);
+  size_t at = 0;
+  for (size_t i = 0; i < all.size(); i++) if (all[i].x == s.x && all[i].y == s.y) at = i;
+  App::Screen to = all[(at + all.size() + size_t(dir + int(all.size()))) % all.size()];
+  Box a = workArea(s), b = workArea(to);
+  auto move = [&](Box& k) {
+    double fx = a.w > k.w ? std::clamp(double(k.x - a.x) / (a.w - k.w), 0.0, 1.0) : 0.5, fy = a.h > k.h ? std::clamp(double(k.y - a.y) / (a.h - k.h), 0.0, 1.0) : 0.5;
+    if (!c->fixedSize) { k.w = std::min(k.w, b.w); k.h = std::min(k.h, b.h); }
+    k.x = b.x + int(fx * std::max(0, b.w - k.w)); k.y = b.y + int(fy * std::max(0, b.h - k.h));
+  };
+  if (c->shown()) comp.morph(c->frame);
+  if (c->tiled()) { move(c->saved); layoutTiled(c, to); } else { move(c->box); apply(c); notifyGeometry(c); }
+  drawFrame(c);
+}
 
 void clampToScreen(Client* c) {
   Box a = workArea(screenOf(c));
@@ -827,7 +847,7 @@ void onKey(XKeyEvent& e, bool down) {
     }
     Client* c = focused;
     switch (s) {
-      case XK_Left: case XK_Right: if (c) { Snap want = s == XK_Left ? Left : Right; setMode(c, false, false, c->snap == want ? None_ : want); } break;
+      case XK_Left: case XK_Right: if (c && e.state & ShiftMask) toDisplay(c, s == XK_Left ? -1 : 1); else if (c) { Snap want = s == XK_Left ? Left : Right; setMode(c, false, false, c->snap == want ? None_ : want); } break;
       case XK_Up: if (c && !c->maximized) toggleMax(c); break;
       case XK_Down: if (c) { if (c->tiled()) setMode(c, false, false, None_); else minimize(c); } break;
       case XK_d: showDesktop(); break;
@@ -913,7 +933,8 @@ void onClientMessage(XClientMessageEvent& e) {
         publishState(c);
       } else if (s == A("_NET_WM_STATE_HIDDEN") && l[0] == 1) minimize(c);
     }
-  } else if (t == A("_PERCH_WINDOW_MENU")) windowMenu(c, int(l[0]), int(l[1]));
+  } else if (t == A("_PERCH_NEXT_DISPLAY")) toDisplay(c, int(l[0]) < 0 ? -1 : 1);
+  else if (t == A("_PERCH_WINDOW_MENU")) windowMenu(c, int(l[0]), int(l[1]));
   else if (t == A("_NET_WM_MOVERESIZE")) {
     static const int edges[] = {5, 4, 6, 2, 10, 8, 9, 1};
     XUngrabPointer(dpy, CurrentTime);

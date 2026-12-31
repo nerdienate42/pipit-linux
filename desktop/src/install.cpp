@@ -2,6 +2,7 @@
 #include "dialog.h"
 #include "layouts.h"
 #include "network.h"
+#include <X11/extensions/scrnsaver.h>
 #include <cctype>
 #include <cmath>
 #include <cstring>
@@ -17,7 +18,7 @@ const char* StatusFile = "/run/perch-install/status";
 
 class Install : public View {
  public:
-  enum Step { Welcome, Region, Internet, Disk, Account, Review, Working, Done, Failed } step = Welcome;
+  enum Step { Welcome, Region, Internet, Disk, Account, Encryption, Review, Working, Done, Failed } step = Welcome;
   struct Drive { string dev, model; double bytes = 0; bool usb = false; };
   struct Place { int drive; string mode, arg, holds, problem; double bytes; };  // somewhere Pipit can go
   // Everything on a disk in order, for the partition editor
@@ -40,7 +41,8 @@ class Install : public View {
   bool looking = true, sure = false;
   string layout = "us", zone_ = "Etc/UTC", trouble, what = "Starting";
   vector<string> zones;
-  TextField citySearch, tryKeys, full, user, pass, again, host;
+  TextField citySearch, tryKeys, full, user, pass, again, host, phrase, phraseAgain;
+  bool encrypt = false, samePhrase = true;
   bool userTyped = false;
   double scroll = 0, keyScroll = 0, percent = 0, shown = 0;
   int poll = 0;
@@ -54,13 +56,14 @@ class Install : public View {
     citySearch.placeholder = "Search cities";
     citySearch.onChange = [this] { scroll = 0; };
     tryKeys.placeholder = "Type here to try the keyboard";
-    pass.secret = again.secret = true;
+    pass.secret = again.secret = phrase.secret = phraseAgain.secret = true;
+    phrase.placeholder = "At least 8 characters";
     host.set("pipit");
     sheetSize.onEnter = sheetName.onEnter = [this] { finishSheet(); };
     pipitSize.onEnter = [this] { next(); };
     full.onChange = [this] { if (!userTyped) user.set(suggest(full.text)); };
     user.onChange = [this] { userTyped = !user.text.empty(); };
-    for (auto f : {&full, &user, &pass, &again, &host}) f->onEnter = [this] { next(); };
+    for (auto f : {&full, &user, &pass, &again, &host, &phrase, &phraseAgain}) f->onEnter = [this] { next(); };
     layout = config::get("keyboard", "us");
     app.exec({"timedatectl", "list-timezones"}, [this](string o, int st) { if (!st) for (auto& z : split(o, '\n')) if (!z.empty()) zones.push_back(z); redraw(); });
     nets.pass.secret = true;
@@ -149,9 +152,17 @@ class Install : public View {
     for (char c : host.text) ok &= (isalnum((unsigned char)c) && c > 0) || c == '-';
     return ok ? "" : "The computer name can only use letters, digits and -";
   }
+  string phraseProblem() const {
+    if (!encrypt) return "";
+    const string& p = samePhrase ? pass.text : phrase.text;
+    for (unsigned char ch : p) if (ch < 32 || ch > 126) return "Use only a–z, digits and plain signs, which every keyboard has at the start";
+    if (p.size() < 8) return samePhrase ? "Your password is too short for this. Use another passphrase, or go back and choose one with 8 characters" : p.empty() ? "Choose a passphrase" : "The passphrase needs at least 8 characters";
+    return samePhrase || phrase.text == phraseAgain.text ? "" : "The two passphrases are different";
+  }
   bool ready() const {
     if (step == Disk) return place >= 0 && !busy && !looking && (editor ? places[place].mode == "part" : sizeProblem().empty());
     if (step == Account) return accountProblem().empty();
+    if (step == Encryption) return phraseProblem().empty();
     if (step == Review) return sure;
     return true;
   }
@@ -292,15 +303,22 @@ class Install : public View {
     if (everything()) return "";
     return "\nsize=" + std::to_string((long long)(gigabytes(pipitSize) / 1048576)) + (ownFiles ? "\nhome=rest" : "");
   }
+  void keepAwake(bool on) {  // no screensaver over the progress, and no sleep
+    int a, b;
+    if (XScreenSaverQueryExtension(app.dpy, &a, &b)) XScreenSaverSuspend(app.dpy, on);
+    XFlush(app.dpy);
+  }
   void begin() {
     step = Working;
     percent = shown = 0;
+    keepAwake(true);
     size_t p = layout.find(':');
     auto& at = places[place];
-    string in = "disk=" + drives[at.drive].dev + "\nmode=" + at.mode + "\nplace=" + at.arg + division() + "\nfullname=" + trim(full.text) + "\nuser=" + user.text + "\npassword=" + pass.text + "\nhost=" + host.text + "\nzone=" + zone_ + "\nupdates=" + (wantUpdates ? "1" : "0") + "\nfirefox=" + (wantFirefox ? "1" : "0") +
+    string in = "disk=" + drives[at.drive].dev + "\nmode=" + at.mode + "\nplace=" + at.arg + division() + "\nfullname=" + trim(full.text) + "\nuser=" + user.text + "\npassword=" + pass.text + (encrypt ? "\nphrase=" + (samePhrase ? pass.text : phrase.text) : "") + "\nhost=" + host.text + "\nzone=" + zone_ + "\nupdates=" + (wantUpdates ? "1" : "0") + "\nfirefox=" + (wantFirefox ? "1" : "0") +
                 "\nlayout=" + layout.substr(0, p) + "\nvariant=" + (p == string::npos ? "" : layout.substr(p + 1)) + "\n";
     app.exec({"sudo", "-n", Helper}, [this](string o, int st) {
       app.cancel(poll);
+      keepAwake(false);
       if (!st) { step = Done; percent = 100; }
       else {
         step = Failed;
@@ -308,7 +326,7 @@ class Install : public View {
         trouble = e != string::npos ? trim(o.substr(e + 7)) : trim(o.size() > 300 ? o.substr(o.size() - 300) : o);
         writeFile(home() + "/install.log", o);
       }
-      for (auto f : {&pass, &again}) { explicit_bzero(f->text.data(), f->text.size()); f->set(""); }
+      for (auto f : {&pass, &again, &phrase, &phraseAgain}) { explicit_bzero(f->text.data(), f->text.size()); f->set(""); }
       redraw();
     }, in);
     poll = app.timer(500, [this] {
@@ -332,7 +350,8 @@ class Install : public View {
       TextField* order[] = {&full, &user, &pass, &again, &host};
       for (int i = 0; i < 5; i++) if (focus == order[i]) { focusField(order[(i + 1) % 5]); return true; }
       focusField(&full);
-    } else if (k.sym == XK_Return) next();
+    } else if (k.sym == XK_Tab && step == Encryption && encrypt && !samePhrase) focusField(focus == &phrase ? &phraseAgain : &phrase);
+    else if (k.sym == XK_Return) next();
     return true;
   }
 
@@ -459,7 +478,7 @@ class Install : public View {
     if (q.role == "bios") return "Start code (BIOS)";
     if (q.role == "extended") return "Holds other partitions";
     if (q.role == "busy") return "In use by a volume group or encryption";
-    static const std::pair<const char*, const char*> names[] = {{"ntfs", "NTFS"}, {"vfat", "FAT32"}, {"exfat", "exFAT"}, {"ext4", "Linux (ext4)"}, {"swap", "Linux swap"}, {"BitLocker", "Encrypted"}, {"", "Not formatted"}};
+    static const std::pair<const char*, const char*> names[] = {{"crypto_LUKS", "Linux (encrypted)"}, {"ntfs", "NTFS"}, {"vfat", "FAT32"}, {"exfat", "exFAT"}, {"ext4", "Linux (ext4)"}, {"swap", "Linux swap"}, {"BitLocker", "Encrypted"}, {"", "Not formatted"}};
     for (auto& [k, v] : names) if (q.format == k) return v;
     return q.format;
   }
@@ -644,6 +663,39 @@ class Install : public View {
     bool begun = !full.text.empty() && (!pass.text.empty() || !again.text.empty());
     c.text(begun && !p.empty() ? p : "You need the password to log in, to unlock the screen and to change the system.", {r.x + 40, y + 10, r.w - 80, 24}, begun && !p.empty() ? t.warn : t.dim, {12.5, false, false, false, 0});
   }
+  void encryption(Canvas& c, Rect r) {
+    const Theme& t = theme();
+    double x = r.x + 40, W = r.w - 80, y = r.y;
+    auto option = [&](const char* name, const char* about, bool on, std::function<void()> f) {
+      c.text(name, {x + 22, y + 10, W - 100, 22}, t.ink, {13.5, true});
+      c.text(about, {x + 22, y + 31, W - 100, 20}, t.dim, {12.5});
+      toggle(c, {x + W - 62, y, 42, 62}, on, f);
+      y += 62;
+    };
+    card(c, {x, y, W, !encrypt ? 62.0 : samePhrase ? 124.0 : 218.0});
+    option("Encrypt the disk", "Whoever takes the computer or its disk cannot read your files.", encrypt, [this] { encrypt = !encrypt; focusField(nullptr); });
+    if (encrypt) {
+      c.fill({x + 22, y, W - 44, 1}, t.hair);
+      option("Use my password for the disk too", "Otherwise you choose a passphrase of its own.", samePhrase, [this] { samePhrase = !samePhrase; focusField(samePhrase ? nullptr : &phrase); });
+      if (!samePhrase) for (auto [label, f] : {std::pair<const char*, TextField*>{"Passphrase", &phrase}, {"Repeat it", &phraseAgain}}) {
+        c.text(label, {x + 22, y + 4, 150, 34}, t.ink);
+        field(c, {x + 174, y + 4, W - 196, 34}, *f);
+        y += 44;
+      }
+      y = r.y + (samePhrase ? 124 : 218) + 10;
+      bool files = divisible() && ownFiles, kept = editor && !filesPart.empty();
+      Rect b{x, y, W, 74};
+      c.fill(b, Color{t.warn.r, t.warn.g, t.warn.b, 0.10}, 14);
+      c.stroke(b, Color{t.warn.r, t.warn.g, t.warn.b, 0.35}, 14);
+      c.text("Forget the passphrase, and everything on the disk is lost", {b.x + 22, b.y + 13, b.w - 44, 24}, t.ink, {13.5, true});
+      c.text("Nobody can recover it, not even the makers of Pipit. The computer asks for it at each start.", {b.x + 22, b.y + 36, b.w - 44, 22}, t.dim, {12.5});
+      y += 74;
+      if (files || kept) { c.text(files ? "Your files are encrypted too. A new installation cannot reuse their partition, so copy them first." : "The partition you chose for your files stays as it is, not encrypted.", {x + 4, y + 4, W - 8, 24}, t.dim, {12.5}); y += 24; }
+    }
+    string p = phraseProblem();
+    bool begun = samePhrase || !phrase.text.empty();
+    c.text(!encrypt ? "This can only be chosen now. Without encryption the computer starts without a question." : begun ? p : "", {x, y + 10, W, 24}, encrypt ? t.warn : t.dim, {12.5, false, false, false, 0});
+  }
   void review(Canvas& c, Rect r) {
     const Theme& t = theme();
     auto& at = places[place];
@@ -654,7 +706,7 @@ class Install : public View {
     string z = zone_, kb = layout;
     std::replace(z.begin(), z.end(), '_', ' ');
     for (auto& [id, label] : keyboardLayouts) if (layout == id) kb = label;
-    vector<std::pair<string, string>> rows{{"Disk", d.model + ", " + humanSize(d.bytes) + " (" + shortName(d.dev) + ")"}, {"Uses", where}, {"Account", trim(full.text) + " (" + user.text + ")"}, {"Computer name", host.text}, {"Keyboard", kb}, {"Time zone", z}};
+    vector<std::pair<string, string>> rows{{"Disk", d.model + ", " + humanSize(d.bytes) + " (" + shortName(d.dev) + ")"}, {"Uses", where + (encrypt ? ", encrypted" : "")}, {"Account", trim(full.text) + " (" + user.text + ")"}, {"Computer name", host.text}, {"Keyboard", kb}, {"Time zone", z}};
     card(c, {r.x + 40, r.y, r.w - 80, 6 * 38});
     double y = r.y;
     for (auto& [k, v] : rows) {
@@ -700,6 +752,7 @@ class Install : public View {
       case Internet: title(c, "Internet", "Optional. With a connection, Pipit is installed up to date and with Firefox."); internet(c, r); break;
       case Disk: title(c, "Where to install", editor ? place < 0 ? "Choose the partition for Pipit. Changes are made at once and cannot be undone." : "Changes to partitions are made at once and cannot be undone." : "A whole disk, free space, or one partition. The stick you started from is not listed."); disks(c, r); break;
       case Account: title(c, "Your account", "Pipit is locked with your password."); account(c, r); break;
+      case Encryption: title(c, "Encryption", "Optional. Good for laptops, and for computers that others can reach."); encryption(c, r); break;
       case Review: title(c, "Ready to install", edited ? "The partitions are already changed. Pipit itself is not on the disk yet." : "Nothing has been changed yet."); review(c, r); break;
       case Working: {
         shown = approach(shown, percent, 0.08);
@@ -716,7 +769,7 @@ class Install : public View {
         c.fill({mid.x + 20, mid.y + 20, 88, 88}, rgb(0x2FB457), 44);
         c.icon("check", {mid.x + 42, mid.y + 42, 44, 44}, rgb(0xFFFFFF));
         c.text("Pipit is installed", {40, mid.y + 144, w - 80, 44}, t.ink, {28, true, false, false, 0});
-        c.text("Restart, and take out the USB stick or disc when the screen goes dark. Then log in with your password." + string(access("/run/perch-install/firefox", F_OK) ? string("\n\nFirefox is downloaded when you first open it.") : ""), {w / 2 - 220, mid.y + 196, 440, 90}, t.dim, {14, false, false, true, 0});
+        c.text("Restart, and take out the USB stick or disc when the screen goes dark. " + string(encrypt ? "Enter the passphrase of the disk, then log in with your password." : "Then log in with your password.") + string(access("/run/perch-install/firefox", F_OK) ? string("\n\nFirefox is downloaded when you first open it.") : ""), {w / 2 - 220, mid.y + 196, 440, 90}, t.dim, {14, false, false, true, 0});
         break;
       case Failed:
         c.icon("info", {mid.x + 32, mid.y + 32, 64, 64}, t.warn);
@@ -728,7 +781,7 @@ class Install : public View {
     double y = h - 56;
     if (step > Welcome && step < Working) {
       button(c, {40, y, 110, 36}, "Back", [this] { previous(); });
-      for (int i = 0; i < 5; i++) c.fill({w / 2 - 41 + i * 18.0, y + 14, 8, 8}, i + 1 == step ? t.accent : Color{t.ink.r, t.ink.g, t.ink.b, 0.18}, 4);
+      for (int i = 0; i < 6; i++) c.fill({w / 2 - 49 + i * 18.0, y + 14, 8, 8}, i + 1 == step ? t.accent : Color{t.ink.r, t.ink.g, t.ink.b, 0.18}, 4);
     }
     if (step < Working) button(c, {w - 150, y, 110, 36}, step == Welcome ? "Start" : step == Review ? "Install" : step == Internet && online == Unreachable ? "Skip" : "Continue", [this] { next(); }, step == Review ? Danger : Primary, ready());
     if (step == Done) { button(c, {w / 2 - 130, y - 10, 124, 36}, "Later", [] { app.quit(); }); button(c, {w / 2 + 6, y - 10, 124, 36}, "Restart", [] { launch({"perch-session", "--reboot"}); }, Primary); }

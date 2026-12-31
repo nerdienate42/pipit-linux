@@ -8,7 +8,7 @@
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
 
-VERSION=${VERSION:-0.1.4}
+VERSION=${VERSION:-0.1.5}
 REPO_URL=${REPO_URL:-$(cat repo-url 2>/dev/null || true)}   # where updates of the desktop come from, see publish.sh
 OUT=${OUT:-$PWD/out}
 MIRROR=${MIRROR:-http://deb.debian.org/debian}
@@ -92,7 +92,7 @@ build_pipit_base() {
     F=/usr/share/fonts/opentype/inter; R="-r 0x20-0x17f,0x2010-0x2026,0x2190-0x2193"
     grub-mkfont $R -s 20 -o /tmp/art/inter-20.pf2 $F/Inter-Regular.otf; grub-mkfont $R -s 16 -o /tmp/art/inter-16.pf2 $F/Inter-Regular.otf'
   cp "$WORK"/sdk/tmp/art/{background,logo,select_*}.png "$WORK"/sdk/tmp/art/*.pf2 "$P/usr/share/grub/themes/pipit/"
-  cp "$WORK/sdk/tmp/art/bird.png" "$P/usr/share/plymouth/themes/pipit/logo.png"; cp "$WORK/sdk/tmp/art/dot.png" "$P/usr/share/plymouth/themes/pipit/"
+  cp "$WORK/sdk/tmp/art/bird.png" "$P/usr/share/plymouth/themes/pipit/logo.png"; cp "$WORK"/sdk/tmp/art/{dot,ask,again,wait,field}.png "$P/usr/share/plymouth/themes/pipit/"
   rm -rf "$WORK/sdk/tmp/art"
   sed -i "s/@VERSION@/$VERSION/g; s/@DEPENDS@/$(list image/base.depends | sed 's/,/, /g')/" "$P/DEBIAN/control" "$P/usr/lib/os-release"
   (cd "$P" && find etc -type f | sed 's|^|/|' > DEBIAN/conffiles)
@@ -202,4 +202,4 @@ run() {
     *) sed -n '2,8p' "$0"; exit 1 ;;
   esac
 }
-if [ "${1:-amd64}" = all ]; then run amd64 "${2:-}"; run arm64 "${2:-}"; else run "${1:-amd64}" "${2:-}"; fi
+if [ "${1:-amd64}" = all ]; then run amd64 "${2:-}"; run arm64 "${2:-}"; else run "${1:-amd64}" "${2:-}"; fi; exit  # on one line, so this file may change while it runs

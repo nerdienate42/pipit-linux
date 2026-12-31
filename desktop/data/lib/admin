@@ -1,6 +1,12 @@
 #!/bin/bash
 # The few things in Settings that need root. Run through sudo by perch-settings.
 #   admin check | upgrade | firefox | auto on|off | firewall on|off | source <address>|off
+#   admin user-add NAME admin|standard      name and password as two lines of input
+#   admin user-set NAME admin|standard      the same; without a password it stays
+#   admin user-delete NAME keep|erase       keeps or erases the files
+#   admin domain-join DOMAIN ACCOUNT admins|none    Active Directory; the password as input
+#   admin domain-leave
+#   admin disk-key                          changes the passphrase of the encrypted disk: old and new one as two lines
 set -u
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C.UTF-8 DEBIAN_FRONTEND=noninteractive
 [ "$(id -u)" = 0 ] || { echo "Run this with sudo."; exit 1; }
@@ -18,24 +24,43 @@ job() {  # in its own unit, so that closing the window or restarting the desktop
 }
 apt_with_progress() {
   mkdir -p $RUN; mkfifo -m 600 $RUN/fd.$$ || exit 1
-  # apt reports "dlstatus:n:percent:text" and "pmstatus:package:percent:text"
+  # apt reports "dlstatus:n:percent:text" and "pmstatus:package:percent:text". From this comes "percent text<tab>what exactly"
   while IFS=: read -r kind what percent text; do
     p=${percent%%.*}; [[ $p =~ ^[0-9]+$ ]] || continue
-    case $kind in dlstatus) echo "$((p * 4 / 10)) Downloading" ;; pmstatus) echo "$((40 + p * 6 / 10)) Installing" ;; *) continue ;; esac > $RUN/new && mv $RUN/new $RUN/status
+    case $kind in
+      dlstatus) printf '%s Downloading\t%s\n' "$((p * 4 / 10))" "$(sed -E 's/^Retrieving file/File/; s/ \((.*) remaining\)/, \1 left/' <<< "$text")" ;;
+      pmstatus) printf '%s Installing\t%s\n' "$((40 + p * 6 / 10))" "$(sed -E 's/ \([a-z0-9]+\)$//' <<< "$text")" ;;
+      *) continue ;;
+    esac > $RUN/new && mv $RUN/new $RUN/status
   done < $RUN/fd.$$ &
+  echo "# apt-get $*" >> $RUN/log
   apt-get $WAIT $PATIENCE -y -o APT::Status-Fd=5 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \
     -o APT::Install-Recommends=false "$@" 5> $RUN/fd.$$ >> $RUN/log 2>&1
   code=$?
   rm -f $RUN/fd.$$
   apt-get clean
+  wait
   [ $code = 0 ] && echo "100 Done" > $RUN/status || echo "-1 Failed" > $RUN/status
   exit $code
 }
 
+die() { echo "$*"; exit 1; }
+# What every account may use, and what only administrators may
+EVERYONE="audio video input netdev plugdev render scanner bluetooth" ADMINS="sudo lpadmin systemd-journal"
+own_account() {  # an account of a person on this computer, or a name for a new one
+  [[ $1 =~ ^[a-z][a-z0-9_-]{0,30}$ ]] || die "The user name is not valid"
+  if [ "$2" = user-add ]; then ! getent passwd "$1" >/dev/null && ! getent group "$1" >/dev/null || die "That user name is already used"; return; fi
+  id=$(awk -F: -v n="$1" '$1==n {print $3}' /etc/passwd)
+  [ -n "$id" ] && [ "$id" -ge 1000 ] && [ "$id" -lt 60000 ] || die "There is no such account on this computer"
+}
+others() { getent group sudo | cut -d: -f4 | tr ',' '\n' | grep -vx "$1" | grep -q .; }  # administrators besides $1
+
 case ${1:-} in
 check)
   apt-get $WAIT -qq update 2>&1 | grep '^[EW]:' | head -5
-  exit "${PIPESTATUS[0]}" ;;
+  code=${PIPESTATUS[0]}
+  [ "$code" != 0 ] || { mkdir -p /var/lib/apt/periodic; touch /var/lib/apt/periodic/update-success-stamp; }
+  exit "$code" ;;
 upgrade) job perch-update upgrade-now ;;
 upgrade-now) apt_with_progress --with-new-pkgs upgrade ;;
 firefox)  # allowed without a password, see /etc/sudoers.d/perch-firefox
@@ -60,5 +85,121 @@ source)  # where updates of the desktop itself come from
       printf 'Types: deb\nURIs: %s\nSuites: ./\nSigned-By: /usr/share/keyrings/pipit.gpg\n' "${2%/}/" > $f ;;
     *) echo "Give a web address, or off."; exit 2 ;;
   esac ;;
-*) sed -n '2,3p' "$0"; exit 2 ;;
+user-add|user-set)
+  own_account "${2:-}" "$1"; case ${3:-} in admin|standard) ;; *) exit 2 ;; esac
+  IFS= read -r full; IFS= read -r pass
+  [[ $full != *[:,=\\]* ]] || die "The name cannot contain : , = or \\"
+  if [ "$1" = user-add ]; then
+    [ -n "$pass" ] || die "A password is needed"
+    groups=; for g in $EVERYONE; do getent group $g >/dev/null && groups+="${groups:+,}$g"; done
+    [ ! -e "/home/$2" ] || die "The folder /home/$2 is left from another account. Move or delete it first"
+    useradd -m -s /bin/bash -c "$full" -G "$groups" "$2" || die "The account could not be made"
+    printf '%s:%s\n' "$2" "$pass" | chpasswd || { userdel -r "$2" 2>/dev/null; die "The password was not accepted"; }
+  else
+    usermod -c "$full" "$2" || die "The name could not be changed"
+    [ -z "$pass" ] || printf '%s:%s\n' "$2" "$pass" | chpasswd || die "The password was not accepted"
+  fi
+  if [ "$3" = admin ]; then for g in $ADMINS; do getent group $g >/dev/null && gpasswd -a "$2" $g >/dev/null; done
+  else
+    others "$2" || die "This is the only administrator"
+    for g in $ADMINS; do id -nG "$2" | tr ' ' '\n' | grep -qx $g && gpasswd -d "$2" $g >/dev/null; done
+  fi
+  exit 0 ;;
+user-delete)
+  own_account "${2:-}" "$1"; case ${3:-} in keep|erase) ;; *) exit 2 ;; esac
+  [ "$2" != "${SUDO_USER:-}" ] || die "You cannot delete the account you are using"
+  others "$2" || die "This is the only administrator"
+  ! loginctl list-users --no-legend 2>/dev/null | awk '{print $2}' | grep -qx "$2" || { loginctl terminate-user "$2"; sleep 2; }
+  if [ "$3" = erase ]; then userdel -r "$2" 2>/dev/null; else userdel "$2"; fi
+  ! getent passwd "$2" >/dev/null || die "The account could not be deleted. Is somebody still logged in with it?"
+  exit 0 ;;
+domain-join)
+  d=${2:-} u=${3:-}
+  [[ $d =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ ]] || die "That is not the name of a domain"
+  [[ $u =~ ^[A-Za-z0-9_.@$][A-Za-z0-9_.@$-]*$ ]] || die "That account name is not valid"
+  [ ! -s /etc/pipit/domain ] || die "This computer is already a member of $(cat /etc/pipit/domain)"
+  IFS= read -r pass
+  RUN=/run/perch-domain; mkdir -p $RUN; : > $RUN/log
+  tell() { echo "$1 $2" > $RUN/new; mv $RUN/new $RUN/status; }
+  if [ ! -x /usr/sbin/adcli ] || [ ! -e /usr/lib/*/sssd/libsss_ad.so ]; then
+    tell 5 "Downloading what is needed"
+    apt-get $WAIT $PATIENCE -qq update >> $RUN/log 2>&1
+    apt-get $WAIT $PATIENCE -y -o APT::Install-Recommends=false -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \
+      install sssd-ad sssd-krb5 libpam-sss libnss-sss adcli krb5-user >> $RUN/log 2>&1 || die "The programs for this could not be downloaded. Details are in $RUN/log"
+    apt-get clean
+  fi
+  tell 50 "Looking for $d"
+  info=$(adcli info "$d" 2>> $RUN/log) || die "No domain controller of $d was found. Check the name, and that the DNS server in Network is the one of the domain"
+  tell 60 "Joining $d"
+  name=$(hostname -s | cut -c1-15 | tr a-z A-Z)
+  out=$(printf '%s' "$pass" | adcli join --domain="$d" --login-user="$u" --stdin-password --computer-name="$name" --host-fqdn="$(hostname -s).$d" 2>&1); code=$?
+  pass=; echo "$out" >> $RUN/log
+  if [ $code != 0 ]; then
+    case $out in
+      *"Preauthentication failed"*|*"Client not found"*|*"Client '"*"not found"*) die "The account or its password is not right" ;;
+      *"Clock skew"*) die "The clock of this computer differs too much from the domain's" ;;
+      *"nsufficient"*|*"ermission"*|*"quota"*) die "This account may not add computers to the domain" ;;
+      *) die "$(echo "$out" | sed 's/^adcli: //; s/^ ! //' | tail -1)" ;;
+    esac
+  fi
+  tell 80 "Setting up logins"
+  realm=$(echo "$d" | tr a-z A-Z)
+  [ -e /etc/krb5.conf.before-domain ] || cp -p /etc/krb5.conf /etc/krb5.conf.before-domain 2>/dev/null
+  printf '[libdefaults]\n\tdefault_realm = %s\n\tdns_lookup_realm = false\n\tdns_lookup_kdc = true\n\trdns = false\n\tforwardable = true\n' "$realm" > /etc/krb5.conf
+  mkdir -p /etc/sssd /etc/pipit
+  (umask 077; cat > /etc/sssd/sssd.conf <<S
+# Written by Settings, Users, Domain
+[sssd]
+domains = $d
+
+[domain/$d]
+id_provider = ad
+access_provider = ad
+ad_domain = $d
+krb5_realm = $realm
+# People can also log in where the domain cannot be reached, once they have done so here
+cache_credentials = True
+krb5_store_password_if_offline = True
+# Policies that say who may log in at a computer also count for Pipit's login screen and lock
+ad_gpo_map_interactive = +greetd, +perch-lock
+use_fully_qualified_names = False
+fallback_homedir = /home/%u
+default_shell = /bin/bash
+S
+  )
+  chown root:sssd /etc/sssd/sssd.conf 2>/dev/null && chmod 640 /etc/sssd/sssd.conf
+  pam-auth-update --package --enable sss mkhomedir >> $RUN/log 2>&1
+  if [ "${4:-}" = admins ]; then
+    echo '%domain\ admins ALL=(ALL:ALL) ALL' > /etc/sudoers.d/pipit-domain; chmod 440 /etc/sudoers.d/pipit-domain
+    visudo -cqf /etc/sudoers.d/pipit-domain || rm -f /etc/sudoers.d/pipit-domain
+  fi
+  systemctl enable sssd.service >> $RUN/log 2>&1
+  systemctl restart sssd.service >> $RUN/log 2>&1 || { rm -f /etc/sudoers.d/pipit-domain; die "The login service did not start. Details are in $RUN/log and in journalctl -u sssd"; }
+  echo "$d" > /etc/pipit/domain
+  tell 100 "Done"; exit 0 ;;
+domain-leave)
+  d=$(cat /etc/pipit/domain 2>/dev/null); [ -n "$d" ] || die "This computer is in no domain"
+  timeout 20 adcli delete-computer --domain="$d" --login-type=computer >/dev/null 2>&1   # needs a right most computers do not have; then its entry stays in the domain
+  systemctl disable --now sssd.service >/dev/null 2>&1
+  rm -f /etc/sssd/sssd.conf /etc/krb5.keytab /etc/sudoers.d/pipit-domain /etc/pipit/domain /var/lib/sss/db/* /var/lib/sss/mc/* /var/lib/greetd/domain-users
+  [ ! -e /etc/krb5.conf.before-domain ] || mv /etc/krb5.conf.before-domain /etc/krb5.conf
+  pam-auth-update --package --disable mkhomedir >/dev/null 2>&1
+  exit 0 ;;
+disk-key)
+  IFS= read -r old; IFS= read -r new
+  [ ${#new} -ge 8 ] || die "Use at least 8 characters"
+  # The disk of the system, and the partition for files, which opens by itself but knows the passphrase too
+  done=
+  while read -r name dev key rest; do
+    case $name in ''|\#*) continue ;; esac
+    dev=$(findfs "$dev" 2>/dev/null) || continue
+    O=$(mktemp -p /run); N=$(mktemp -p /run); printf '%s' "$old" > "$O"; printf '%s' "$new" > "$N"
+    cryptsetup luksChangeKey --batch-mode --key-file "$O" "$dev" "$N" 2>/dev/null; code=$?
+    shred -u "$O" "$N"
+    if [ $code = 0 ]; then done=1
+    elif [ "$key" = none ]; then die "The present passphrase is not right"; fi
+  done < /etc/crypttab
+  [ -n "$done" ] || die "This disk is not encrypted"
+  exit 0 ;;
+*) sed -n '2,9p' "$0"; exit 2 ;;
 esac

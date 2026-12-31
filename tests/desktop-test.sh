@@ -1,7 +1,7 @@
 #!/bin/bash
 # Drives a real Perch session on a virtual display. Usage: desktop-test.sh <build dir> [screenshot dir]
 # Needs: Xvfb xdotool x11-utils imagemagick, and for the new programs ffmpeg, sane-utils, dbus-x11 or dbus, python3-dbus, python3-gi
-BIN=$(readlink -f "${1:?build directory}"); SHOTS=${2:-}
+BIN=$(readlink -f "${1:?build directory}") || exit 1; SHOTS=${2:-}
 T=$(mktemp -d /var/tmp/perch-test.XXXX); export HOME=$T/home XDG_RUNTIME_DIR=$T/run PATH=$BIN:$PATH DISPLAY=:97 LC_ALL=C.UTF-8
 mkdir -p "$HOME/.local/share/applications" "$XDG_RUNTIME_DIR"
 cp "$(dirname "$0")"/../desktop/data/applications/* "$HOME/.local/share/applications/"

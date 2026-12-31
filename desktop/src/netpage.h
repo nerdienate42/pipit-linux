@@ -1,7 +1,8 @@
-// The Network page of Settings: every connection with its addresses, and WireGuard tunnels.
+// The Network page of Settings: every connection with its addresses, and WireGuard and OpenVPN tunnels.
 #pragma once
 #include "dialog.h"
 #include "network.h"
+#include "openvpn.h"
 #include "tunnel.h"
 #include <ifaddrs.h>
 #include <net/if.h>
@@ -44,6 +45,10 @@ class NetPage {
     tDns.placeholder = "Optional, such as 10.0.0.1";
     tPort.placeholder = "Automatic";
     tMtu.placeholder = "Automatic";
+    for (auto f : {&oName, &oServer, &oUser, &oPass, &oKeyPass}) f->onChange = [this] { note = ""; };
+    oPass.secret = oKeyPass.secret = true;
+    oServer.placeholder = "vpn.example.com:1194";
+    oKeyPass.placeholder = "Only if the key has one";
   }
   double scroll = 0;
   void opened() {
@@ -58,14 +63,14 @@ class NetPage {
     Rect foot{r.x, r.y + r.h - 38, r.w, 38}, body = r;
     if (mode != List) body.h -= 48;
     c.clip(body);
-    double y = body.y - scroll, end = mode == List ? list(c, {r.x, y, r.w - 12, 0}) : mode == Edit ? edit(c, {r.x, y, r.w - 12, 0}) : tunnelForm(c, {r.x, y, r.w - 12, 0});
+    double y = body.y - scroll, end = mode == List ? list(c, {r.x, y, r.w - 12, 0}) : mode == Edit ? edit(c, {r.x, y, r.w - 12, 0}) : mode == OpenForm ? openForm(c, {r.x, y, r.w - 12, 0}) : tunnelForm(c, {r.x, y, r.w - 12, 0});
     c.unclip();
     view->scrollbar(c, body, scroll, end - y + 6);
     if (mode == List) return;
     const Theme& t = theme();
-    c.text(note, {foot.x + 4, foot.y, r.w - 330, 38}, bad ? t.warn : t.dim, {12.5, false, false, true});
+    c.text(note, {foot.x + 4, foot.y, r.w - 330, 38}, bad ? t.warn : t.dim, {12.5, false, false, c.textWidth(note, {12.5}) > r.w - 330});
     double x = r.x + r.w;
-    view->button(c, {x -= 96, foot.y + 2, 96, 34}, busy ? "Saving…" : "Save", [this] { if (mode == Edit) save(); else saveTunnel(); }, View::Primary, !busy);
+    view->button(c, {x -= 96, foot.y + 2, 96, 34}, busy ? "Saving…" : "Save", [this] { if (mode == Edit) save(); else if (mode == OpenForm) saveOpen(); else saveTunnel(); }, View::Primary, !busy);
     view->button(c, {x -= 92, foot.y + 2, 84, 34}, "Cancel", [this] { opened(); }, View::Plain, !busy);
     if (!uuid.empty()) view->button(c, {x -= 100, foot.y + 2, 92, 34}, mode == Edit ? "Forget" : "Remove", [this] { forget(); }, View::Danger, !busy);
   }
@@ -92,7 +97,7 @@ class NetPage {
   Dialog* dialog;
   Chooser chooser;
   Networks nets;
-  enum Mode { List, Edit, TunnelForm } mode = List;
+  enum Mode { List, Edit, TunnelForm, OpenForm } mode = List;
   string note, uuid, title, kind;
   bool bad = false, busy = false, active = false, automatic = true;
   void say(const string& s, bool wrong = true) { note = s; bad = wrong; view->redraw(); }
@@ -114,7 +119,7 @@ class NetPage {
     const Theme& t = theme();
     double y = heading(c, r.x, r.y, "Networks");
     vector<Networks::Conn> plain, tunnels;
-    for (auto& k : nets.conns) (k.type == "wireguard" ? tunnels : plain).push_back(k);
+    for (auto& k : nets.conns) (k.tunnel() ? tunnels : plain).push_back(k);
     card(c, {r.x, y, r.w, std::max<size_t>(1, plain.size()) * 52.0});
     if (plain.empty()) { c.text(nets.managed ? "No connection yet" : "The network service is not running", {r.x + 16, y, r.w - 32, 52}, t.dim); y += 52; }
     for (size_t i = 0; i < plain.size(); i++, y += 52) {
@@ -128,24 +133,26 @@ class NetPage {
     }
     c.text("Join a Wi-Fi network with the network icon in the menu bar.", {r.x + 4, y + 4, r.w, 22}, t.dim, {12});
     y += 40;
-    heading(c, r.x, y, "WireGuard tunnels");
+    heading(c, r.x, y, "VPN tunnels");
     view->button(c, {r.x + r.w - 112, y - 4, 112, 30}, "New Tunnel…", [this] { startTunnel({}, ""); });
     view->button(c, {r.x + r.w - 232, y - 4, 112, 30}, "Import File…", [this] { import(); });
     y += 34;
     card(c, {r.x, y, r.w, std::max<size_t>(1, tunnels.size()) * 52.0});
-    if (tunnels.empty()) { c.text("No tunnel yet. Import the .conf file you were given, or fill one in.", {r.x + 16, y, r.w - 32, 52}, t.dim, {12.5}); y += 52; }
+    if (tunnels.empty()) { c.text("No tunnel yet. Import an OpenVPN (.ovpn) or WireGuard (.conf) file", {r.x + 16, y, r.w - 32, 52}, t.dim, {12.5}); y += 52; }
     for (size_t i = 0; i < tunnels.size(); i++, y += 52) {
       auto& k = tunnels[i];
       c.icon("shield", {r.x + 16, y + 15, 22, 22}, k.active ? t.accent : t.dim);
       c.text(k.name, {r.x + 52, y + 7, r.w - 230, 20}, t.ink, {13.5, k.active});
       string sub = "Off";
       if (k.active) {
-        auto count = [&](const char* f) { return atof(readFile("/sys/class/net/" + k.device + "/statistics/" + f).c_str()); };
-        double in = k.device.empty() ? 0 : count("rx_bytes"), out = k.device.empty() ? 0 : count("tx_bytes");
+        string dev = k.type == "openvpn" ? tunDevice() : k.device;
+        auto count = [&](const char* f) { return atof(readFile("/sys/class/net/" + dev + "/statistics/" + f).c_str()); };
+        double in = dev.empty() ? 0 : count("rx_bytes"), out = dev.empty() ? 0 : count("tx_bytes");
         sub = in > 0 ? "On. " + humanSize(in) + " received, " + humanSize(out) + " sent" : "On. No answer from the other side yet";
       }
+      sub = (k.type == "openvpn" ? "OpenVPN. " : "WireGuard. ") + sub;
       c.text(sub, {r.x + 52, y + 26, r.w - 230, 18}, t.dim, {12});
-      view->button(c, {r.x + r.w - 142, y + 10, 70, 32}, "Edit", [this, k] { openTunnel(k); }, View::Plain, !busy);
+      view->button(c, {r.x + r.w - 142, y + 10, 70, 32}, "Edit", [this, k] { if (k.type == "openvpn") openOpen(k, ""); else openTunnel(k); }, View::Plain, !busy);
       view->toggle(c, {r.x + r.w - 58, y, 42, 52}, k.active, [this, k] { nets.switchTunnel(k.uuid, !k.active); });
       if (i + 1 < tunnels.size()) c.fill({r.x + 52, y + 51, r.w - 68, 1}, t.hair);
     }
@@ -299,7 +306,9 @@ class NetPage {
   }
   static string plain(string o) { o = trim(split(trim(o) + "\n", '\n')[0]); return o.rfind("Error: ", 0) == 0 ? o.substr(7) : o; }
   void forget() {
-    dialog->ask(view, (mode == Edit ? "Forget “" : "Remove “") + title + "”?", mode == Edit ? kind == "wifi" ? "Its password and settings are deleted." : "Its settings are deleted. A cable gets new, automatic ones." : "Its private key is deleted too.", {{"Cancel", nullptr}, {mode == Edit ? "Forget" : "Remove", [this] {
+    dialog->ask(view, (mode == Edit ? "Forget “" : "Remove “") + title + "”?", mode == Edit ? kind == "wifi" ? "Its password and settings are deleted." : "Its settings are deleted. A cable gets new, automatic ones." : "Its keys are deleted too.", {{"Cancel", nullptr}, {mode == Edit ? "Forget" : "Remove", [this] {
+      // The certificates and keys that the import took out of an .ovpn file go too
+      if (mode == OpenForm) for (auto& [k, f] : open_.data) if (f.rfind(home() + "/.cert/nm-openvpn/", 0) == 0 && f.find("..") == string::npos) unlink(f.c_str());
       App::get().exec({"nmcli", "connection", "delete", "uuid", uuid}, [this](string o, int st) { opened(); if (st) say(trim(o)); });
     }, View::Danger}});
   }
@@ -360,8 +369,9 @@ class NetPage {
       struct stat s;
       if (stat(path.c_str(), &s) || s.st_size > 200000) { say("That file could not be read"); return; }
       string text = readFile(path);
+      if (OpenVpn::looksLike(text)) return importOpen(path);
       Tunnel t = Tunnel::parse(text);
-      if (t.key.empty() && t.peers.empty()) { say("That is not a WireGuard file"); return; }
+      if (t.key.empty() && t.peers.empty()) { say("That is not a file of OpenVPN or WireGuard"); return; }
       t.name = path.substr(path.rfind('/') + 1);
       t.name = Tunnel::goodName(t.name.substr(0, t.name.rfind('.')));
       startTunnel(t, "");
@@ -417,6 +427,12 @@ class NetPage {
   }
   vector<TextField*> fieldsNow() {
     vector<TextField*> f;
+    if (mode == OpenForm) {
+      f = {&oName, &oServer};
+      if (open_.wantsUser()) { f.push_back(&oUser); if (!ask) f.push_back(&oPass); }
+      if (!open_.get("key").empty() && !(ask && !open_.wantsUser())) f.push_back(&oKeyPass);
+      return f;
+    }
     if (mode == TunnelForm) {
       f = {&tName, &tKey, &tAddress, &tDns, &tPort, &tMtu};
       for (auto& p : peers) for (auto x : {&p->key, &p->endpoint, &p->allowed, &p->shared, &p->keepalive}) f.push_back(x);
@@ -426,6 +442,93 @@ class NetPage {
     if (method6 == "manual") for (auto x : {&address6, &router6}) f.push_back(x);
     for (auto x : {&dns, &domains, &mtu}) f.push_back(x);
     return f;
+  }
+  // ---- OpenVPN
+  OpenVpn open_;
+  TextField oName, oServer, oUser, oPass, oKeyPass;
+  bool ask = false, all = true;
+  void importOpen(const string& path) {
+    busy = true;
+    App::get().exec({"env", "LC_ALL=C", "nmcli", "connection", "import", "type", "openvpn", "file", path}, [this](string o, int st) {
+      busy = false;
+      size_t a = o.rfind('('), b = o.find(')', a);
+      if (st || a == string::npos || b == string::npos) { string e = plain(o); return say("The file was not accepted. " + (e.find("failed to import") == 0 ? e.substr(e.find(':') == string::npos ? 0 : e.find(':') + 1) : e)); }
+      Networks::Conn k{o.substr(a + 1, b - a - 1), "", "openvpn", "", false};
+      // An import is never switched on by itself before its passwords are there
+      App::get().exec({"nmcli", "connection", "modify", "uuid", k.uuid, "connection.autoconnect", "no"}, [this, k](string, int) { nets.readConnections([this, k] { for (auto& c : nets.conns) if (c.uuid == k.uuid) return openOpen(c, "The file is imported. Fill in what is missing, then save."); }); });
+    });
+  }
+  void openOpen(const Networks::Conn& k, const string& hint) {
+    App::get().exec({"nmcli", "-e", "no", "-g", "connection.autoconnect,ipv4.never-default", "connection", "show", "uuid", k.uuid}, [this, k, hint](string o, int st) {
+      auto v = split(o, '\n');
+      open_ = {};
+      if (st || !open_.read(k.uuid)) return say("The tunnel could not be read");
+      uuid = k.uuid; title = k.name; active = k.active;
+      automatic = at(v, 0) == "yes"; all = at(v, 1) != "yes";
+      ask = open_.asks();
+      oName.set(k.name); oServer.set(open_.get("remote")); oUser.set(open_.get("username"));
+      oPass.set(open_.secrets["password"]); oKeyPass.set(open_.secrets["cert-pass"]);
+      mode = OpenForm; scroll = 0;
+      view->focusField(open_.wantsUser() && oUser.text.empty() ? &oUser : nullptr);
+      say(hint, false);
+    });
+  }
+  double openForm(Canvas& c, Rect r) {
+    const Theme& t = theme();
+    double y = heading(c, r.x, r.y, "OpenVPN tunnel");
+    card(c, {r.x, y, r.w, R * 2});
+    y = row(c, r, y, "Name", oName);
+    y = row(c, r, y, "Server", oServer, true) + 16;
+    bool user = open_.wantsUser(), key = !open_.get("key").empty();
+    int n = (user ? 1 : 0) + (user || key ? 1 : 0) + (user && !ask) + (key && !(ask && !user));
+    if (n) {
+      card(c, {r.x, y, r.w, R * n});
+      if (user) y = row(c, r, y, "User name", oUser);
+      if (user && !ask) y = row(c, r, y, "Password", oPass);
+      if (key && !(ask && !user)) y = row(c, r, y, "Password of the key", oKeyPass);
+      c.text("Ask for the password each time", {r.x + 16, y, 300, R}, t.ink);
+      view->toggle(c, {r.x + r.w - 58, y, 42, R}, ask, [this] { ask = !ask; if (ask) automatic = false; view->focusField(nullptr); });
+      y += R + 16;
+    }
+    card(c, {r.x, y, r.w, R * 2});
+    c.text("Send everything through the tunnel", {r.x + 16, y, 300, R}, t.ink);
+    view->toggle(c, {r.x + r.w - 58, y, 42, R}, all, [this] { all = !all; });
+    line(c, r, y);
+    y += R;
+    c.text("Connect automatically", {r.x + 16, y, 200, R}, ask ? t.dim : t.ink);
+    view->toggle(c, {r.x + r.w - 58, y, 42, R}, automatic, [this] { if (!ask) automatic = !automatic; });
+    y += R;
+    c.text(all ? "If web pages stop loading while the tunnel is on, do not send everything through it." : "Only the networks that the server names are reached through it.", {r.x + 4, y + 4, r.w, 22}, t.dim, {12});
+    return y + 26;
+  }
+  void saveOpen() {
+    string name = trim(oName.text), server = trim(oServer.text), user = trim(oUser.text);
+    if (name.empty()) return say("Give the tunnel a name");
+    for (auto& k : nets.conns) if (k.uuid != uuid && k.name == name) return say("There is already a connection called " + name);
+    if (server.empty() || server.find_first_of("\"'") != string::npos) return say("The server is missing");
+    if (open_.wantsUser() && user.empty()) return say("The user name is missing");
+    if (open_.wantsUser() && !ask && oPass.text.empty()) return say("The password is missing. It can also be asked for each time");
+    OpenVpn v = open_;
+    v.data["remote"] = server;
+    v.secrets.erase("password"); v.secrets.erase("cert-pass");
+    if (v.wantsUser()) { v.data["username"] = user; v.data["password-flags"] = ask ? "2" : "0"; if (!ask) v.secrets["password"] = oPass.text; }
+    if (!v.get("key").empty()) {  // 2: asked for, 4: the key needs none
+      v.data["cert-pass-flags"] = ask && !v.wantsUser() ? "2" : oKeyPass.text.empty() ? "4" : "0";
+      if (v.data["cert-pass-flags"] == "0") v.secrets["cert-pass"] = oKeyPass.text;
+    }
+    busy = true;
+    say("", false);
+    // With everything in the tunnel, names are asked nowhere else
+    string split = all ? "no" : "yes", rank = all ? "-50" : "0";
+    App::get().exec({"env", "LC_ALL=C", "nmcli", "connection", "modify", "uuid", uuid, "connection.id", name, "connection.autoconnect", automatic ? "yes" : "no", "ipv4.never-default", split, "ipv6.never-default", split, "ipv4.dns-priority", rank, "ipv6.dns-priority", rank}, [this, v](string o, int st) {
+      busy = false;
+      if (st) return say(plain(o));
+      if (!v.write(uuid)) return say("The settings could not be saved");
+      bool on = active;
+      string id = uuid;
+      opened();
+      if (on) nets.switchTunnel(id, true);
+    });
   }
   void saveTunnel() {
     Tunnel t;

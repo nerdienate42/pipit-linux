@@ -112,7 +112,7 @@ class Lock : public LoginView {
     if (over <= 0) return;
     if (over < 1) animate();
     // Soft shapes on a screen seen from afar: 1400 pixels across are enough, and keep the processor cool
-    double k = std::min(1.0, 1400.0 / pw);
+    double k = std::min(1.0, 1400.0 * double(std::max<size_t>(1, app.screens().size())) / pw);
     int W = std::max(1, int(pw * k)), H = std::max(1, int(ph * k));
     if (!stage || cairo_image_surface_get_width(stage) != W || cairo_image_surface_get_height(stage) != H) {
       if (stage) cairo_surface_destroy(stage);
@@ -132,7 +132,9 @@ class Lock : public LoginView {
     tm lt = *localtime(&t);
     strftime(b, sizeof b, config::get("clock") == "12" ? "%-I:%M" : "%H:%M", &lt);
     double size = std::clamp(h * 0.075, 36.0, 80.0);
-    c.text(b, {h * 0.06, h - h * 0.06 - size * 1.2, w / 2, size * 1.2}, rgb(0xFFFFFF, 0.85 * over), {size, true});
+    double sx = 0, bottom = h;
+    for (auto& s : app.screens()) if (s.primary) { sx = s.x / app.scale; bottom = (s.y + s.h) / app.scale; }
+    c.text(b, {sx + h * 0.06, bottom - h * 0.06 - size * 1.2, w / 2, size * 1.2}, rgb(0xFFFFFF, 0.85 * over), {size, true});
   }
   int holder = 0;
   void say(long v) { XChangeProperty(app.dpy, app.root, app.atom("_PERCH_LOCKED"), XA_CARDINAL, 32, PropModeReplace, (unsigned char*)&v, 1); }
@@ -155,7 +157,7 @@ class Lock : public LoginView {
       app.quit(0);
     }, pw);
   }
-  vector<Foot> feet() override { return {{"moon", "Sleep", [] { launch({"systemctl", "suspend"}); }}}; }
+  vector<Foot> feet() override { return !Power::canSleep() ? vector<Foot>{} : vector<Foot>{{"moon", "Sleep", [] { launch({"systemctl", "suspend"}); }}}; }
 };
 }  // namespace
 

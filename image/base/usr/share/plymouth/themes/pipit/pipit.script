@@ -6,8 +6,18 @@ logo.image = Image("logo.png");
 dot.image = Image("dot.png");
 logo.sprite = Sprite();
 for (i = 0; i < 3; i++) dots[i] = Sprite();
-note = Sprite();
 step = 0;
+# The question for the passphrase of an encrypted disk
+words.ask = Image("ask.png");
+words.again = Image("again.png");
+words.wait = Image("wait.png");
+pill = Image("field.png");
+question = Sprite();
+field = Sprite();
+asking = 0;    # the question is on the screen
+tried = 0;     # it was answered at least once
+MOST = 24;     # that many dots fit
+for (i = 0; i < 24; i++) bullets[i] = Sprite();
 height = 0;
 
 fun layout() {
@@ -25,7 +35,54 @@ fun layout() {
     dots[i].SetX(Window.GetX(0) + Math.Int(global.width / 2 - global.small / 2 + (i - 1) * global.small * 2.2));
     dots[i].SetY(Window.GetY(0) + Math.Int(global.height * 0.66));
   }
+  # Everything of the question has its size at a height of 1080
+  global.unit = global.height / 1080;
+  if (global.unit < 0.7) global.unit = 0.7;
+  high = Math.Int(pill.GetHeight() / 2 * global.unit * 1.1);
+  global.field.SetImage(pill.Scale(Math.Int(pill.GetWidth() / 2 * global.unit * 1.1), high));
+  global.field.SetX(Window.GetX(0) + Math.Int((global.width - pill.GetWidth() / 2 * global.unit * 1.1) / 2));
+  global.fieldY = Window.GetY(0) + Math.Int(global.height * 0.66);
+  global.field.SetY(global.fieldY);
+  global.bullet = Math.Int(11 * global.unit);
+  global.bulletImage = dot.image.Scale(global.bullet, global.bullet);
+  global.bulletY = global.fieldY + Math.Int((high - global.bullet) / 2);
 }
+fun say(name) {
+  picture = words[name];
+  wide = Math.Int(picture.GetWidth() / 2 * global.unit * 1.1);
+  question.SetImage(picture.Scale(wide, Math.Int(picture.GetHeight() / 2 * global.unit * 1.1)));
+  question.SetX(Window.GetX(0) + Math.Int((global.width - wide) / 2));
+  question.SetY(global.fieldY - Math.Int(52 * global.unit));
+}
+fun password(prompt, count) {
+  if (Window.GetHeight(0) != global.height || Window.GetWidth(0) != global.width) layout();
+  if (!global.asking) { if (global.tried) say("again"); else say("ask"); }
+  global.asking = 1;
+  global.tried = 1;
+  question.SetOpacity(1);
+  global.field.SetOpacity(1);
+  if (count > MOST) count = MOST;
+  gap = Math.Int(global.bullet * 1.3);
+  left = Window.GetX(0) + Math.Int((global.width - count * gap) / 2);
+  for (i = 0; i < MOST; i++) {
+    if (i < count) {
+      bullets[i].SetImage(global.bulletImage);
+      bullets[i].SetX(left + i * gap);
+      bullets[i].SetY(global.bulletY);
+      bullets[i].SetOpacity(1);
+    } else bullets[i].SetOpacity(0);
+  }
+}
+Plymouth.SetDisplayPasswordFunction(password);
+fun normal() {  # answered, or never asked
+  if (global.asking) say("wait");
+  global.asking = 0;
+  global.field.SetOpacity(0);
+  for (i = 0; i < MOST; i++) bullets[i].SetOpacity(0);
+}
+Plymouth.SetDisplayNormalFunction(normal);
+fun message(text) { if (!global.asking) question.SetOpacity(0); }  # it says how the opening went; a wrong passphrase brings the question back
+Plymouth.SetMessageFunction(message);
 fun refresh() {
   if (Window.GetHeight(0) != global.height || Window.GetWidth(0) != global.width) layout();
   global.step++;
@@ -35,13 +92,14 @@ fun refresh() {
   for (i = 0; i < 3; i++) {
     wave = Math.Sin(global.step / 9 - i * 0.85);
     if (wave < 0) wave = 0;
-    dots[i].SetOpacity(shown * (0.22 + 0.78 * wave));
+    if (global.asking) dots[i].SetOpacity(0); else dots[i].SetOpacity(shown * (0.22 + 0.78 * wave));
   }
 }
 Plymouth.SetRefreshFunction(refresh);
 
 fun quit() {  # this picture stays until the login screen takes over
   logo.sprite.SetOpacity(1);
+  question.SetOpacity(0);
   for (i = 0; i < 3; i++) dots[i].SetOpacity(0);
 }
 Plymouth.SetQuitFunction(quit);

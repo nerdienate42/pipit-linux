@@ -3,8 +3,10 @@ perch-desktop
 # more hardware: USB Wi-Fi sticks, Marvell and TI chips, old Bluetooth; what the firmware of old Broadcom chips is fetched with; iPhones as modem
 firmware-ath9k-htc firmware-carl9170 firmware-libertas firmware-zd1211 firmware-ti-connectivity bluez-firmware
 b43-fwcutter bzip2 wget pciutils usbmuxd
-# makes the keys of WireGuard tunnels
-wireguard-tools
+# tunnels: the keys of WireGuard, and OpenVPN
+wireguard-tools network-manager-openvpn
+# lists the speakers and microphones
+pulseaudio-utils
 # the usual kernel settings: safer links and files, ping for everyone
 linux-sysctl-defaults
 plymouth initramfs-tools greetd curl network-manager wpasupplicant udisks2 polkitd sudo xinit xserver-xorg-core xserver-xorg-input-libinput

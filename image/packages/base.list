@@ -13,12 +13,14 @@ bash-completion sudo less nano procps psmisc iproute2 iputils-ping ca-certificat
 file xz-utils unzip zip ncurses-base ncurses-bin
 # disks, file systems, installer
 udisks2 polkitd e2fsprogs dosfstools exfatprogs ntfs-3g fdisk os-prober grub2-common efibootmgr shim-signed
+# disk encryption, chosen in the installer
+cryptsetup cryptsetup-initramfs systemd-cryptsetup
 # updates and firewall
 unattended-upgrades python3-distro-info ufw
 # network
-network-manager wpasupplicant wireless-regdb rfkill bluez
+network-manager wpasupplicant wireless-regdb rfkill bluez network-manager-openvpn
 # sound
-rtkit pipewire pipewire-pulse pipewire-alsa wireplumber libspa-0.2-bluetooth alsa-ucm-conf alsa-utils
+rtkit pulseaudio-utils pipewire pipewire-pulse pipewire-alsa wireplumber libspa-0.2-bluetooth alsa-ucm-conf alsa-utils
 # display server and drivers (the desktop itself is ours)
 xserver-xorg-core xserver-xorg-legacy xserver-xorg-input-libinput xserver-xorg-video-fbdev
 libepoxy0 libgl1 libegl1 libgles2 libxcomposite1 libxdamage1 libxss1

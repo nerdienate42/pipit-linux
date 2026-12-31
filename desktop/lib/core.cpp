@@ -527,6 +527,19 @@ void launch(vector<string> argv, const string& cwd) {
     _exit(127);
   }
   if (pid > 0) waitpid(pid, nullptr, 0);
+  // The dock shows that something is on its way, whoever started it
+  App& a = App::get();
+  if (!a.dpy) return;
+  XEvent e{};
+  e.xclient.type = ClientMessage;
+  e.xclient.window = a.root;
+  e.xclient.message_type = a.atom("_PERCH_LAUNCH");
+  e.xclient.format = 32;
+  size_t i = 0;
+  while (i + 1 < argv.size() && argv[i] == "env") i++;
+  e.xclient.data.l[0] = long(a.atom(argv[i].substr(argv[i].rfind('/') + 1).c_str()));
+  XSendEvent(a.dpy, a.root, False, StructureNotifyMask, &e);
+  XFlush(a.dpy);
 }
 
 // ---------------------------------------------------------------- installed applications
@@ -622,6 +635,14 @@ void openPath(const string& path) {
   launch({"xdg-open", path});
 }
 
+void hasPassword(std::function<void(bool)> f) {
+  // Someone from a domain is not in this file, and passwd knows nothing about them. They logged in with a password
+  bool here = false;
+  string id = ":" + std::to_string(getuid()) + ":";
+  for (auto& l : split(readFile("/etc/passwd"), '\n')) { auto v = split(l, ':'); here |= v.size() > 2 && ":" + v[2] + ":" == id; }
+  if (!here) return f(true);
+  App::get().exec({"passwd", "-S"}, [f](string o, int st) { auto v = split(o, ' '); f(!st && v.size() > 1 && v[1] == "P"); });
+}
 void readSound(std::function<void(Sound)> f) {
   App::get().exec({"wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"}, [f](string s, int st) {
     Sound r;

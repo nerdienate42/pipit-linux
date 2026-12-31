@@ -51,6 +51,7 @@ class Desk : public View {
   void prepareWall() {
     App& a = App::get();
     string key = config::get("wallpaper", "tide") + std::to_string(pw) + "x" + std::to_string(ph);
+    for (auto& s : a.screens()) key += " " + std::to_string(s.x) + "," + std::to_string(s.y) + "," + std::to_string(s.w);
     if (key == wallKey) return;
     wallKey = key;
     if (wallSurface) { cairo_surface_destroy(wallSurface); XFreePixmap(a.dpy, wall); }
@@ -117,7 +118,7 @@ class Desk : public View {
         for (int i = 2; mkdir(p.c_str(), 0755) && errno == EEXIST && i < 100; i++) p = dir() + "/New folder " + std::to_string(i);
       }},
       {"", nullptr},
-      {"Change Wallpaper…", [] { launch({"perch-settings", "appearance"}); }},
+      {"Change Wallpaper…", [] { launch({"perch-settings", "wallpaper"}); }},
       {"Display Settings…", [] { launch({"perch-settings", "display"}); }},
     });
   }
@@ -155,6 +156,12 @@ static int bootArt(const string& dir) {
   draw("logo", 128, 128, [](Canvas& c) { c.icon("bird", {4, 4, 120, 120}, rgb(0xFFFFFF)); });
   draw("bird", 360, 360, [](Canvas& c) { c.icon("bird", {4, 4, 352, 352}, rgb(0xFFFFFF)); });
   draw("dot", 48, 48, [](Canvas& c) { c.fill({1, 1, 46, 46}, rgb(0xFFFFFF), 23); });
+  // The question for the passphrase of an encrypted disk. The start screen has no fonts, so its words are pictures too
+  auto words = [&](const char* name, const char* text, double alpha) { draw(name, 1200, 60, [&](Canvas& c) { c.text(text, {0, 0, 1200, 60}, rgb(0xFFFFFF, alpha), {34, false, false, false, 0}); }); };
+  words("ask", "Enter the passphrase of the disk", 0.92);
+  words("again", "That was not right. Try again", 0.92);
+  words("wait", "Opening the disk…", 0.65);
+  draw("field", 720, 96, [](Canvas& c) { c.fill({2, 2, 716, 92}, rgb(0xFFFFFF, 0.13), 46); c.stroke({2, 2, 716, 92}, rgb(0xFFFFFF, 0.30), 46, 2); });
   Color lit = rgb(0xFFFFFF, 0.17);
   draw("select_w", 14, 48, [&](Canvas& c) { c.fill({0, 0, 60, 48}, lit, 14); });
   draw("select_c", 8, 48, [&](Canvas& c) { c.fill({0, 0, 8, 48}, lit); });

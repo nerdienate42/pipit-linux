@@ -15,4 +15,10 @@ cp -r $T/pipit $T/text $T/details "$DESTDIR$T/"
 cp /usr/share/plymouth/plymouthd.defaults "$DESTDIR/usr/share/plymouth/"
 printf '[Daemon]\nTheme=pipit\nShowDelay=0\nDeviceTimeout=4\n' > "$DESTDIR/etc/plymouth/plymouthd.conf"
 grep -qs '^root:' "$DESTDIR/etc/passwd" || echo "root:x:0:0:root:/root:/bin/sh" >> "$DESTDIR/etc/passwd"
+# The keyboard layout, for the passphrase of an encrypted disk
+if [ -r /etc/default/keyboard ] && [ -x /usr/lib/perch/keymap ]; then
+  XKBLAYOUT= XKBVARIANT=; . /etc/default/keyboard
+  if [ "${XKBLAYOUT:-us}$XKBVARIANT" != us ] && /usr/lib/perch/keymap make "$XKBLAYOUT" "$XKBVARIANT" > "$DESTDIR/etc/pipit.keys"; then copy_exec /usr/lib/perch/keymap /usr/bin/keymap
+  else rm -f "$DESTDIR/etc/pipit.keys"; fi
+fi
 manual_add_modules virtio-gpu bochs cirrus qxl vmwgfx

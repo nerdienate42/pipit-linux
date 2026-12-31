@@ -24,7 +24,7 @@ class Get : public View {
     poll = app.timer(400, [this] {
       string s = trim(readFile(StatusFile));
       size_t sp = s.find(' ');
-      if (sp != string::npos && atoi(s.c_str()) >= 0) { percent = atof(s.c_str()); what = s.substr(sp + 1); }
+      if (sp != string::npos && atoi(s.c_str()) >= 0) { percent = atof(s.c_str()); what = s.substr(sp + 1, s.find('\t') - sp - 1); }
       redraw();
     }, true);
     // No password is asked: the helper can only fetch this one program, signed by Mozilla

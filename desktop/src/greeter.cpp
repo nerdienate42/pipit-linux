@@ -37,11 +37,12 @@ string member(const string& json, const string& key) {
 
 class Greeter : public LoginView {
  public:
-  struct User { string name, full; };
+  struct User { string name, full; bool other = false; };
   vector<User> users;
   size_t at = 0;
   int sock = -1;
-  string in, pw;
+  string in, pw, domain;
+  static constexpr const char* People = "/var/lib/greetd/domain-users";
   enum { Idle, Asking, Starting, Cancelling } step = Idle;
 
   Greeter() {
@@ -49,6 +50,12 @@ class Greeter : public LoginView {
       if (p->pw_uid >= 1000 && p->pw_uid < 60000 && !strstr(p->pw_shell, "nologin") && !strstr(p->pw_shell, "/false"))
         users.push_back({p->pw_name, string(p->pw_gecos).substr(0, string(p->pw_gecos).find(','))});
     endpwent();
+    // A computer in a domain knows only the people who have logged in here before
+    domain = trim(readFile("/etc/pipit/domain"));
+    if (!domain.empty()) {
+      for (auto& l : split(readFile(People), '\n')) if (!l.empty()) { size_t k = l.find('\t'); users.push_back({l.substr(0, k), k == string::npos ? "" : l.substr(k + 1)}); }
+      users.push_back({"", "Other User…", true});
+    }
     string last = trim(readFile("/var/lib/greetd/last-user"));
     for (size_t i = 0; i < users.size(); i++) if (users[i].name == last) at = i;
     pick(at);
@@ -59,7 +66,10 @@ class Greeter : public LoginView {
   }
   void pick(size_t i) {
     at = i;
-    if (at < users.size()) { user = users[at].name; fullName = users[at].full; }
+    askName = at < users.size() && users[at].other;
+    if (at < users.size()) { user = users[at].name; fullName = askName ? "" : users[at].full; }
+    name.set("");
+    focus = askName ? &name : &password;
     password.set("");
     note = "";
   }
@@ -77,6 +87,10 @@ class Greeter : public LoginView {
   void hangUp() { if (sock >= 0) { app.unwatch(sock); close(sock); } sock = -1; in.clear(); step = Idle; }
   void submit(const string& p) override {
     pw = p;
+    if (askName) {
+      user = trim(name.text);
+      if (user.empty()) { busy = false; note = "Enter your user name"; focus = &name; return; }
+    }
     hangUp();
     const char* path = getenv("GREETD_SOCK");
     sockaddr_un a{};
@@ -115,18 +129,31 @@ class Greeter : public LoginView {
       explicit_bzero(pw.data(), pw.size());
       step = Starting;
       writeFile("/var/lib/greetd/last-user", user);
+      if (askName) remember();
       send(string("{\"type\":\"start_session\",\"cmd\":[\"") + Session + "\"],\"env\":[]}");
     } else if (type == "success") fadeOut([] { app.quit(0); });  // greetd starts the session once we are gone
     else {
       bool wrong = member(m, "error_type") == "auth_error";
-      rejected(wrong ? "That password is not right" : "Login is not possible: " + member(m, "description"));
+      rejected(wrong ? askName ? "The user name or the password is not right" : "That password is not right" : "Login is not possible: " + member(m, "description"));
       step = Cancelling;
       send("{\"type\":\"cancel_session\"}");
     }
   }
+  void remember() {  // the latest ones first
+    string s = user, full;
+    if (passwd* p = getpwnam(user.c_str())) { s = p->pw_name; full = string(p->pw_gecos).substr(0, string(p->pw_gecos).find(',')); }
+    for (auto& ch : full) if (ch == '\t' || ch == '\n') ch = ' ';
+    string all = s + "\t" + full + "\n";
+    int n = 1;
+    for (auto& l : split(readFile(People), '\n')) if (!l.empty() && l.substr(0, l.find('\t')) != s && ++n <= 4) all += l + "\n";
+    writeFile(People, all);
+    writeFile("/var/lib/greetd/last-user", s);
+  }
   vector<Foot> feet() override {
-    return {{"moon", "Sleep", [] { launch({"systemctl", "suspend"}); }}, {"refresh", "Restart", [this] { fadeOut([] { launch({"systemctl", "reboot"}); }); }},
+    vector<Foot> v{{"moon", "Sleep", [] { launch({"systemctl", "suspend"}); }}, {"refresh", "Restart", [this] { fadeOut([] { launch({"systemctl", "reboot"}); }); }},
             {"power", "Shut Down", [this] { fadeOut([] { launch({"systemctl", "poweroff"}); }); }}};
+    if (!Power::canSleep()) v.erase(v.begin());
+    return v;
   }
   void extra(Canvas& c, double mid, double y) override {
     if (users.size() < 2) return;

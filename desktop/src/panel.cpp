@@ -1,6 +1,8 @@
 // perch-panel: the menu bar, the dock, the app launcher and the control centre.
 #include "bluetooth.h"
 #include "network.h"
+#include "power.h"
+#include "sounds.h"
 #include <X11/Xatom.h>
 #include <X11/extensions/shape.h>
 #include <algorithm>
@@ -47,23 +49,6 @@ void tellWm(XWindow w, const char* type, long a = 0, long b = 0) {
   XSendEvent(app.dpy, app.root, False, SubstructureRedirectMask | SubstructureNotifyMask, &e);
 }
 
-struct Battery { int percent = -1; bool charging = false; bool operator==(const Battery&) const = default; };
-Battery readBattery() {
-  Battery b;
-  if (DIR* d = opendir("/sys/class/power_supply")) {
-    while (dirent* e = readdir(d)) {
-      string p = string("/sys/class/power_supply/") + e->d_name;
-      if (e->d_name[0] == '.' || trim(readFile(p + "/type")) != "Battery" || trim(readFile(p + "/scope")) == "Device") continue;
-      string c = trim(readFile(p + "/capacity"));
-      if (c.empty()) continue;
-      b.percent = atoi(c.c_str());
-      string s = trim(readFile(p + "/status"));
-      b.charging = s == "Charging" || s == "Full" || s == "Not charging";
-    }
-    closedir(d);
-  }
-  return b;
-}
 
 
 struct Task { XWindow win = 0; string title, cls; bool active = false, hidden = false, urgent = false; long desk = 0; int app = -1; };
@@ -72,7 +57,7 @@ struct State {  // shared by the bar and the dock
   vector<DesktopApp> apps;
   long desktop = 0;
   Net net;
-  Battery bat;
+  Power bat;
   Sound snd;
   double light = -1;  // screen brightness, -1 if there is no control
   XWindow active = 0;
@@ -134,6 +119,7 @@ void readTasks() {
       t.urgent |= Atom(s) == app.atom("_NET_WM_STATE_DEMANDS_ATTENTION");
     }
     auto d = getProp(t.win, "_NET_WM_DESKTOP");
+    if (d.empty() && t.cls.empty() && t.title.empty()) continue;  // it ended just now, and the window manager has not said so yet
     t.desk = d.empty() ? 0 : d[0];
     state.tasks.push_back(t);
   }
@@ -153,13 +139,13 @@ class Flyout : public View {
   Flyout(const string& name, double lw, double lh) : View(name, lw, lh, Popup) {}
   virtual void opening() {}
   double tall = 0;  // height to open with, 0 to keep it
-  void openAt(double right) {  // logical, relative to the primary screen
+  void openAt(double right, bool grab = true) {  // logical, relative to the primary screen
     auto s = primary();
     opening();
     int x = std::clamp(s.x + app.px(right) - pw, s.x + app.px(8), std::max(s.x, s.x + s.w - pw - app.px(8)));
     moveResize(x, s.y + app.px(MenuH + 7), pw, tall > 0 ? app.px(tall) : ph);
     show();
-    grabInput();
+    if (grab) grabInput();
   }
   void closeRequest() override { hide(); if (changed) changed(); }
   void mouse(const Mouse& m) override {
@@ -221,7 +207,7 @@ class NetFly : public Flyout, public Networks {
       if (visible && app.px(tall) != ph) moveResize(px, py, pw, app.px(tall));
     });
   }
-  int tunnels() const { int n = 0; for (auto& k : conns) n += k.type == "wireguard"; return n; }
+  int tunnels() const { int n = 0; for (auto& k : conns) n += k.tunnel(); return n; }
   double below() const { return tunnels() * 40 + 44; }
   void fit() { tall = (net.hasWifi ? 380 : 132) + below(); }
   void paint(Canvas& c) override {
@@ -229,7 +215,7 @@ class NetFly : public Flyout, public Networks {
     frame(c);
     // at the foot: tunnels, and the way to everything else
     double h = this->h - below(), fy = h;
-    for (auto& k : conns) if (k.type == "wireguard") {
+    for (auto& k : conns) if (k.tunnel()) {
       c.icon("shield", {20, fy + 10, 18, 18}, k.active ? t.accent : t.glassInk);
       c.text(k.name, {48, fy, w - 124, 38}, t.glassInk, {13, k.active});
       toggle(c, {w - 60, fy, 42, 38}, k.active, [this, id = k.uuid, on = k.active] { switchTunnel(id, !on); });
@@ -289,10 +275,16 @@ class ControlFly : public Flyout {
   std::function<void()> openNet, lock;
   ControlFly() : Flyout("controls", 320, 100) {}
   Blue blue;
-  bool hasBlue = false;
-  double height() const { return 158 + (hasBlue ? 72 : 0) + 74 + (state.light >= 0 ? 74 : 0) + (state.bat.percent >= 0 ? 48 : 0); }
+  bool hasBlue = false, choosing = false;  // choosing: the list of speakers is open
+  SoundDevices devices;
+  double soundHeight() const { size_t n = devices.outputs.size(); return 66 + (n > 1 ? 30 + (choosing ? double(n) * 30 + 4 : 0) : 0); }
+  void fit() { if (visible && app.px(height()) != ph) moveResize(px, py, pw, app.px(height())); redraw(); }
+  double height() const { return 158 + (hasBlue ? 72 : 0) + soundHeight() + 8 + (state.light >= 0 ? 74 : 0) + (state.bat.percent >= 0 ? 48 : 0); }
   void opening() override {
     hasBlue = Blue::hardware();
+    choosing = false;
+    devices.changed = [this] { fit(); };
+    devices.read();
     repoll();
     resound();
     if (hasBlue) { blue.changed = [this] { if (visible) redraw(); }; blue.open(false); }
@@ -320,9 +312,9 @@ class ControlFly : public Flyout {
     c.text(sub, {r.x + 50, cy, r.w - 56, 17}, t.glassDim, {11.5});
     zone(c, r, [f](const Mouse&) { f(); });
   }
-  void level(Canvas& c, double y, const string& name, const string& icon, double v, bool ok, std::function<void(double)> f, std::function<void()> press) {
+  void level(Canvas& c, double y, const string& name, const string& icon, double v, bool ok, std::function<void(double)> f, std::function<void()> press, double tall = 66) {
     const Theme& t = theme();
-    card(c, {12, y, w - 24, 66}, 16);
+    card(c, {12, y, w - 24, tall}, 16);
     c.text(name, {26, y + 7, 160, 20}, t.glassInk, {12.5, true});
     c.text(ok ? std::to_string(int(v * 100 + 0.5)) + "%" : "Not available", {w - 146, y + 7, 120, 20}, t.glassDim, {12, false, false, false, 1});
     iconButton(c, {20, y + 30, 28, 28}, icon, press, ok);
@@ -352,14 +344,56 @@ class ControlFly : public Flyout {
       applySound(state.snd.volume, state.snd.muted);
       redraw();
       if (changed) changed();
-    });
-    y += 74;
+    }, soundHeight());
+    if (devices.outputs.size() > 1) {
+      const Theme& t = theme();
+      string now = "Choose where it comes out";
+      for (auto& o : devices.outputs) if (o.current) now = o.label;
+      double q = y + 64;
+      Rect head{20, q, w - 40, 28};
+      if (hovering(head)) c.fill(head, Color{t.glassInk.r, t.glassInk.g, t.glassInk.b, 0.07}, 9);
+      c.text(now, {28, q, w - 84, 28}, t.glassInk, {12.5});
+      double cx = w - 36, cy = q + 14, d = choosing ? -1 : 1;
+      c.line(cx - 4, cy - 2 * d, cx, cy + 2 * d, t.glassDim, 1.6); c.line(cx, cy + 2 * d, cx + 4, cy - 2 * d, t.glassDim, 1.6);
+      zone(c, head, [this](const Mouse&) { choosing = !choosing; fit(); });
+      q += 32;
+      if (choosing) for (auto& o : devices.outputs) {
+        Rect r{20, q, w - 40, 28};
+        if (hovering(r)) c.fill(r, Color{t.glassInk.r, t.glassInk.g, t.glassInk.b, 0.07}, 9);
+        c.icon(o.icon, {28, q + 6, 16, 16}, o.current ? t.accent : t.glassInk);
+        c.text(o.label + (o.detail.empty() || o.detail == o.label ? "" : ", " + o.detail), {52, q, w - 104, 28}, t.glassInk, {12.5, o.current});
+        if (o.current) c.icon("check", {w - 44, q + 7, 14, 14}, t.accent);
+        zone(c, r, [this, o](const Mouse&) { if (!o.current) { devices.use(o, false); app.timer(600, [] { resound(); }); } });
+        q += 30;
+      }
+    }
+    y += soundHeight() + 8;
     if (state.bat.percent >= 0) {
       const Theme& t = theme();
       card(c, {12, y, w - 24, 38}, 14);
       c.text("Battery", {26, y, 100, 38}, t.glassInk, {12.5, true});
-      c.text(std::to_string(state.bat.percent) + "%" + (state.bat.charging ? ", plugged in" : ""), {w - 186, y, 160, 38}, t.glassDim, {12, false, false, false, 1});
+      c.text(std::to_string(state.bat.percent) + "%" + (state.bat.plugged ? ", plugged in" : ""), {w - 186, y, 160, 38}, t.glassDim, {12, false, false, false, 1});
     }
+  }
+};
+
+// What a click on the battery shows. It also comes by itself when the battery runs low
+class PowerFly : public Flyout {
+ public:
+  PowerFly() : Flyout("power", 290, 170) {}
+  bool low() const { return !state.bat.plugged && state.bat.percent <= 10; }
+  void paint(Canvas& c) override {
+    const Theme& t = theme();
+    frame(c);
+    auto& b = state.bat;
+    c.text(low() ? "The battery is low" : "Battery", {18, 12, w - 90, 28}, t.glassInk, {14, true});
+    c.text(std::to_string(b.percent) + "%", {w - 88, 12, 70, 28}, t.glassInk, {14, true, false, false, 1});
+    Rect bar{18, 50, w - 36, 14};
+    c.fill(bar, Color{t.glassInk.r, t.glassInk.g, t.glassInk.b, 0.14}, 7);
+    c.fill({bar.x, bar.y, std::max(14.0, bar.w * b.percent / 100), 14}, low() ? rgb(0xE0483E) : rgb(0x2FB457), 7);
+    c.text(low() ? "Plug in the charger. " + b.state() : b.state(), {18, 72, w - 36, 24}, t.glassInk, {13});
+    if (b.health > 0) c.text("Holds " + std::to_string(b.health) + "% of what it held when it was new", {18, 94, w - 36, 22}, t.glassDim, {12});
+    button(c, {10, h - 42, w - 20, 32}, "Power Settings…", [this] { closeRequest(); launch({"perch-settings", "power"}); });
   }
 };
 
@@ -483,12 +517,16 @@ class Launchpad : public Flyout {
 
 class Dock : public View {
  public:
-  struct Item { int app; string id; double x = 0, size = 0; long long bounce = 0; };
+  struct Item { int app; string id; double x = 0, size = 0; string key = "", name = "", icon = ""; bool gone = false; };  // key: what stays the same while programs come and go
   vector<Item> items;  // app -1 trash, -2 launcher, below that an unknown program (window index)
   Launchpad* pad;
   double zoom = 0, slide = 0, lastX = 0;
   int hot = -1;
-  std::map<string, long long> launching;
+  struct Launch { long long since; size_t windows; };  // when it was asked for, and how many windows it had then
+  std::map<string, Launch> launching;
+  std::map<string, double> grown;  // icons that come or go: 0 no room yet, 1 in place
+  std::map<string, double> high;   // how far up a bouncing icon is
+  bool built = false;
   bool trashFull = false;
   vector<XRectangle> shape;
   // Dragging an icon to another place. The others make room, sliding there by the distances in offset.
@@ -551,16 +589,58 @@ class Dock : public View {
     if (grab.down) { stale = true; return; }
     std::map<string, double> still;  // the numbers of programs may change
     for (auto& i : items) if (offset.count(i.app) && !i.id.empty()) still[i.id] = offset[i.app];
+    vector<Item> before = std::move(items);
     items.clear();
     items.push_back({-2, "launcher"});
     auto add = [&](int a) { for (auto& i : items) if (i.app == a) return; items.push_back({a, a >= 0 ? state.apps[a].id : ""}); };
     for (auto& p : pinned()) for (size_t i = 0; i < state.apps.size(); i++) if (state.apps[i].id == p) add(int(i));
     for (size_t i = 0; i < state.tasks.size(); i++) add(state.tasks[i].app >= 0 ? state.tasks[i].app : -10 - int(i));
+    for (auto l = launching.begin(); l != launching.end();) {  // there from the click on, not only once the window is
+      int a = -1;
+      for (size_t i = 0; i < state.apps.size(); i++) if (state.apps[i].id == l->first) a = int(i);
+      if (a < 0) { l = launching.erase(l); continue; }
+      add(a);
+      size_t n = 0;
+      for (auto& t : state.tasks) n += t.app == a;
+      if (n > l->second.windows) l = launching.erase(l); else ++l;
+    }
     items.push_back({-1, "trash"});
-    for (auto& it : items) if (!windowsOf(it).empty()) launching.erase(it.id);
+    for (auto& it : items) {
+      auto w = windowsOf(it);
+      it.key = !it.id.empty() ? it.id : w.empty() ? "?" : "window " + std::to_string(w[0]->win);
+      if (it.app >= 0) { it.name = state.apps[it.app].name; it.icon = state.apps[it.app].icon; }
+      else if (it.app <= -10 && !w.empty()) { it.name = taskName(*w[0]); it.icon = w[0]->cls; }
+      bool was = false;
+      for (auto& o : before) was |= o.key == it.key;
+      if (!was && built) grown[it.key] = 0;
+    }
+    // Icons that leave shrink where they were
+    for (size_t i = 0; i < before.size(); i++) {
+      auto& o = before[i];
+      bool here = false;
+      for (auto& it : items) here |= it.key == o.key;
+      if (here || (o.gone && !grown.count(o.key))) continue;
+      if (!o.gone) grown.try_emplace(o.key, 1);
+      o.gone = true; o.app = -1000000 - int(i);
+      size_t at = items.size() - 1;
+      for (size_t k = i; k--;) { bool hit = false; for (size_t j = 0; j < items.size(); j++) if (items[j].key == before[k].key) { at = j + 1; hit = true; } if (hit) break; }
+      items.insert(items.begin() + long(std::min(at, items.size() - 1)), o);
+    }
+    built = true;
     offset.clear();
     for (auto& it : items) if (still.count(it.id)) offset[it.app] = still[it.id];
     redraw();
+  }
+  // Somebody asked for a program: the dock shows it at once
+  void starting(const string& program) {
+    int a = appOf(lower(program), "");
+    if (a < 0) return;
+    auto l = launching.find(state.apps[a].id);
+    if (l != launching.end() && now() - l->second.since < 1500) return;
+    size_t n = 0;
+    for (auto& t : state.tasks) n += t.app == a;
+    launching[state.apps[a].id] = {now(), n};
+    rebuild();
   }
   void checkTrash() {
     bool full = false;
@@ -579,13 +659,13 @@ class Dock : public View {
   }
   void startApp(const Item& it) {
     if (it.app < 0) return;
-    launching[it.id] = now();
+    launching[it.id] = {now(), windowsOf(it).size()};
     state.apps[it.app].start();
     redraw();
   }
   static long long now() { timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000LL + t.tv_nsec / 1000000; }
   void click(size_t i, const Mouse& m) {
-    if (i >= items.size()) return;
+    if (i >= items.size() || items[i].gone) return;
     Item it = items[i];
     auto wins = windowsOf(it);
     if (m.button == 3) return context(it, wins, m);
@@ -644,6 +724,7 @@ class Dock : public View {
   }
   void press(size_t i, const Mouse& m) {
     if (m.button != 1) return click(i, m);
+    if (i >= items.size() || items[i].gone) return;
     grab.down = true; grab.moving = false; grab.item = items[i]; grab.from = grab.at = m.x;
   }
   void drag(const Mouse& m) {
@@ -674,9 +755,19 @@ class Dock : public View {
     slide = approach(slide, hide, 0.18);
     if (zoom != target || slide != hide) animate();
     if (mouseIn) lastX = mx;
+    for (size_t i = 0; i < items.size(); i++) {
+      auto g = grown.find(items[i].key);
+      if (g == grown.end()) continue;
+      double to = items[i].gone ? 0 : 1;
+      g->second = approach(g->second, to, 0.12);
+      if (std::abs(g->second - to) > 0.004) { animate(); continue; }
+      grown.erase(g);
+      if (items[i].gone) items.erase(items.begin() + long(i--));
+    }
     size_t n = items.size();
+    auto part = [&](size_t i) { auto g = grown.find(items[i].key); return g == grown.end() ? 1.0 : g->second; };
     const double gap = 10, pad = 10, sep = 14, base = std::min(DockIcon, (w - 60) / double(std::max<size_t>(1, n)) - gap);
-    auto widthAll = [&](auto size) { double s = 2 * pad + sep; for (size_t i = 0; i < n; i++) s += size(i) + gap; return s; };
+    auto widthAll = [&](auto size) { double s = 2 * pad + sep; for (size_t i = 0; i < n; i++) s += (size(i) + gap) * part(i); return s; };
     // Sizes come from where the pointer is over the resting dock, so nothing jitters
     double bw = widthAll([&](size_t) { return base; }), bx = (w - bw) / 2;
     vector<double> size(n), centre(n);
@@ -685,15 +776,15 @@ class Dock : public View {
     double at = -1;
     for (size_t i = 0; i < n; i++) {
       if (i == n - 1) x += sep;
-      double cell = base + gap;
+      double cell = (base + gap) * part(i);
       centre[i] = x + cell / 2;
       double d = std::abs(lastX - centre[i]) / 130;
       size[i] = base + (d < 1 ? 24 * zoom * std::pow(std::cos(d * M_PI / 2), 2) : 0);
-      if (at < 0 && lastX < x + cell) { at = double(i) + std::clamp((lastX - x) / cell, 0.0, 1.0); }
+      if (at < 0 && lastX < x + cell) { at = double(i) + std::clamp((lastX - x) / std::max(0.01, cell), 0.0, 1.0); }
       x += cell;
     }
     if (at < 0) at = double(n);
-    for (size_t i = 0; i < n; i++) under += (size[i] + gap) * std::clamp(at - double(i), 0.0, 1.0);
+    for (size_t i = 0; i < n; i++) under += (size[i] + gap) * part(i) * std::clamp(at - double(i), 0.0, 1.0);
     double full = widthAll([&](size_t i) { return size[i]; });
     double anchor = std::clamp(lastX, bx + pad, bx + bw - pad);
     double left = anchor - under - pad - (at >= double(n - 1) ? sep : 0);
@@ -710,36 +801,55 @@ class Dock : public View {
       bool held = grab.moving && it.app == grab.item.app;
       if (held) x = std::clamp(grab.at - (size[i] + gap) / 2, left, left + full - size[i] - gap);
       else if (auto o = offset.find(it.app); o != offset.end()) x += o->second;
-      double s = size[i], y = top + DockH - 11 - s - (it.app == grab.item.app ? 9 * grab.lift : 0);
+      const double p = part(i), room = (size[i] + gap) * p;
+      double s = size[i] * p, y = top + DockH - 11 - s - (it.app == grab.item.app ? 9 * grab.lift : 0);
+      if (p < 1) y = top + (DockH - s) / 2 - 1 + (DockH - 11 - size[i] - (DockH - size[i]) / 2 + 1) * p;  // grows out of the middle of the glass
       auto l = launching.find(it.id);
-      if (l != launching.end()) {
-        double e = double(now() - l->second);
-        if (e > 6000) launching.erase(l);
-        else { if (rich) y -= std::abs(std::sin(e / 330.0 * M_PI / 2)) * 16; animate(); }
+      bool starts = l != launching.end();
+      if (starts) {
+        double e = double(now() - l->second.since);
+        if (e > 20000) { launching.erase(l); starts = false; app.later([this] { rebuild(); }); }
+        else {
+          high[it.id] = std::abs(std::sin(e / 390.0 * M_PI / 2)) * 20 * std::min(1.0, e / 60);
+          animate();
+        }
       }
-      Rect cell{x, top - (zoom > 0 ? 26 : 0), s + gap, DockH + DockGap + 26};
-      Rect ir{x + gap / 2, y, s, s};
-      if (mouseIn && !grab.moving && cell.has(mx, my)) hot = int(i);
-      if (it.app == -2) c.icon("perch-launcher", ir, {});
-      else if (it.app == -1) c.icon(trashFull ? "perch-trash-full" : "perch-trash", ir, {});
-      else if (it.app >= 0) drawAppIcon(c, state.apps[it.app].icon, state.apps[it.app].name, ir);
-      else { auto k = windowsOf(it); if (!k.empty()) drawAppIcon(c, k[0]->cls, taskName(*k[0]), ir); }
+      if (auto up = high.find(it.id); up != high.end()) {  // the window is there: it comes down softly
+        if (!starts) { up->second = approach(up->second, 0, 0.2); animate(); }
+        y -= up->second;
+        if (up->second < 0.1 && !starts) high.erase(up);
+      }
+      Rect cell{x, top - (zoom > 0 ? 26 : 0), room, DockH + DockGap + 26};
+      Rect ir{x + gap / 2 * p, y, s, s};
+      if (mouseIn && !grab.moving && !it.gone && cell.has(mx, my)) hot = int(i);
+      if (s >= 2) {
+        bool down = grab.down && !grab.moving && it.app == grab.item.app;  // answers to the finger at once
+        if (p < 1 || down) c.beginFade();
+        if (it.app == -2) c.icon("perch-launcher", ir, {});
+        else if (it.app == -1) c.icon(trashFull ? "perch-trash-full" : "perch-trash", ir, {});
+        else drawAppIcon(c, it.icon, it.name, ir);
+        if (p < 1 || down) c.endFade(down ? 0.55 : std::min(1.0, p * 1.3));
+      }
       auto wins = windowsOf(it);
       if (!wins.empty()) {
         bool urgent = false;
         for (auto k : wins) urgent |= k->urgent;
         Color dot = urgent ? t.warn : t.dark ? rgb(0xFFFFFF, 0.85) : rgb(0x16161B, 0.70);
-        c.fill({x + (s + gap) / 2 - 2, top + DockH - 7, 4, 4}, dot, 2);
+        c.fill({x + room / 2 - 2, top + DockH - 7, 4, 4}, dot, 2);
+      } else if (starts) {  // a light runs to and fro where the dot will be
+        double f = (std::sin(double(now() - launching[it.id].since) / 240) + 1) / 2, wide = 20;
+        c.fill({x + room / 2 - wide / 2, top + DockH - 7, wide, 4}, Color{t.glassInk.r, t.glassInk.g, t.glassInk.b, 0.14}, 2);
+        c.fill({x + room / 2 - wide / 2 + f * (wide - 8), top + DockH - 7, 8, 4}, t.glassInk, 2);
       }
       zone(c, cell, [this, i](const Mouse& m) { press(i, m); }, [this](const Mouse& m) { drag(m); });
-      if (zoom == 0 && !grab.down && offset.empty()) for (auto k : wins) {  // windows shrink to here
+      if (zoom == 0 && !grab.down && offset.empty() && grown.empty() && !starts) for (auto k : wins) {  // windows shrink to here
         long g[4] = {px + app.px(ir.x), py + app.px(ir.y), app.px(s), app.px(s)};
         string now((char*)g, sizeof g);
         auto& sent = spots[k->win];
         if (sent != now) { sent = now; XChangeProperty(app.dpy, k->win, app.atom("_NET_WM_ICON_GEOMETRY"), XA_CARDINAL, 32, PropModeReplace, (unsigned char*)g, 4); }
       }
       it.x = x; it.size = s;
-      x = slotX + s + gap;
+      x = slotX + room;
     }
     if (hot >= 0 && app.composited && slide < 0.1) {
       string s = label(items[hot]);
@@ -764,6 +874,8 @@ class Bar : public View {
   NetFly net;
   ControlFly controls;
   CalendarFly calendar;
+  PowerFly power;
+  bool warnPower = false, warned = false;  // the battery flyout is due, came by itself
   struct Hit { Rect r; int menu; Flyout* fly; };  // what a press on the bar opens
   vector<Hit> hits;
   int openMenu = -1;
@@ -788,6 +900,7 @@ class Bar : public View {
   }
   void closeRequest() override {}
   void toggle_(Flyout* f) {
+    warned = false;
     if (f->visible) return f->closeRequest();
     for (auto& h : hits) if (h.fly == f) { f->openAt(h.r.x + h.r.w + 4); redraw(); return; }
     f->openAt(w - 8);
@@ -799,7 +912,7 @@ class Bar : public View {
             {"Settings…", [] { launch({"perch-settings"}); }, true, false, "Super I"}, {"Software Update…", [] { launch({"perch-settings", "updates"}); }},
             {"Apps…", [this] { pad->toggle_(); }, true, false, "Super"}, {"", nullptr},
             {"Lock Screen", [] { launch({"perch-session", "--lock"}); }, canLock, false, "Super L"},
-            {"Sleep", [] { end("suspend"); }}, {"", nullptr},
+            {"Sleep", [] { end("suspend"); }, Power::canSleep()}, {"", nullptr},
             {"Restart…", [this] { confirm.ask("Restart now?", "Unsaved work in open windows will be lost.", "Restart", {"perch-session", "--reboot"}); }},
             {"Shut Down…", [this] { confirm.ask("Shut down now?", "Unsaved work in open windows will be lost.", "Shut Down", {"perch-session", "--poweroff"}); }},
             {"Log Out…", [this] { confirm.ask("Log out now?", "Unsaved work in open windows will be lost.", "Log Out", {"perch-session", "--logout"}); }}};
@@ -834,6 +947,7 @@ class Bar : public View {
     }
     vector<MenuItem> win{{"Minimize", [id] { tellWm(id, "WM_CHANGE_STATE", IconicState); }, true, false, "Super Down"},
                          {"Zoom", [id] { tellWm(id, "_NET_WM_STATE", 2, long(app.atom("_NET_WM_STATE_MAXIMIZED_VERT"))); }, true, false, "Super Up"}, {"", nullptr}};
+    if (app.screens().size() > 1) { win.push_back({"Move to Next Display", [id] { tellWm(id, "_PERCH_NEXT_DISPLAY", 1); }, true, false, "Super Shift Right"}); win.push_back({"", nullptr}); }
     for (int i = 0; i < 4; i++) win.push_back({"Move to Workspace " + std::to_string(i + 1), [id, i] { tellWm(id, "_NET_WM_DESKTOP", i); }, i != state.desktop, i == state.desktop});
     win.push_back({"", nullptr});
     for (auto& k : state.tasks) {
@@ -916,13 +1030,13 @@ class Bar : public View {
     });
     if (state.bat.percent >= 0) {
       string s = std::to_string(state.bat.percent) + "%";
-      item(c.textWidth(s, {12.5}) + 46, &controls, [&](Rect r) {
-        Color k = state.bat.percent <= 12 && !state.bat.charging ? rgb(0xFF6A5E) : ink;
+      item(c.textWidth(s, {12.5}) + 46, &power, [&](Rect r) {
+        Color k = state.bat.percent <= 12 && !state.bat.plugged ? rgb(0xFF6A5E) : ink;
         c.text(s, {r.x + 8, r.y, r.w, r.h}, k, {12.5});
         Rect i{r.x + r.w - 32, r.y + 1, 22, 22};
         c.icon("battery", i, k);
         c.fill({i.x + 4.2, i.y + 8.3, 11.4 * state.bat.percent / 100, 5.4}, k, 1);
-        if (state.bat.charging) c.icon("bolt", {i.x + 5, i.y + 4, 13, 14}, white ? rgb(0x101014) : rgb(0xFFFFFF));
+        if (state.bat.plugged) c.icon("bolt", {i.x + 3.5, i.y + 4, 13, 14}, (state.bat.percent < 60) == white ? rgb(0xFFFFFF) : rgb(0x101014));
       });
     }
     x -= 4 * 16 + 12;
@@ -957,10 +1071,16 @@ int main() {
   // Runs every few seconds: redraw only what is new, an idle desktop must cost nothing
   repoll = [&] {
     Net n = readNet();
-    Battery b = readBattery();
+    Power b = Power::read();
     if (n != state.net || b != state.bat) bar.redraw();
+    bool worse = !b.plugged && b.battery() && state.bat.battery() && !state.bat.plugged;
+    for (int mark : {10, 5}) if (worse && b.percent <= mark && state.bat.percent > mark && !bar.power.visible) bar.warnPower = true;
+    // Before it is empty the computer sleeps, which takes a hundredth of the power; what is open stays open
+    if (worse && b.percent <= 3 && state.bat.percent > 3 && Power::canSleep()) launch({"systemctl", "suspend"});
     state.net = n;
     state.bat = b;
+    if (bar.power.visible) { if (b.plugged && bar.warned) bar.power.closeRequest(); else bar.power.redraw(); }
+    if (bar.warnPower) { bar.warnPower = false; bar.warned = true; bar.power.openAt(bar.w - 60, false); app.timer(15000, [&] { if (bar.warned) { bar.warned = false; bar.power.closeRequest(); } }); }
     state.light = readLight();
     dock.checkTrash();
   };
@@ -968,7 +1088,7 @@ int main() {
   resound = [&] {
     readSound([&](Sound s) { if (bar.controls.captured || s == state.snd) return; state.snd = s; bar.redraw(); if (bar.controls.visible) bar.controls.redraw(); });
   };
-  auto lockable = [&] { app.exec({"passwd", "-S"}, [](string o, int st) { auto f = split(o, ' '); canLock = !st && f.size() > 1 && f[1] == "P"; }); };
+  auto lockable = [&] { hasPassword([](bool yes) { canLock = yes; }); };
   lockable();
   dock.rebuild();
   repoll();
@@ -989,6 +1109,10 @@ int main() {
       } else if (a == app.atom("_NET_WM_NAME") || a == app.atom("_NET_WM_STATE") || a == app.atom("_NET_WM_DESKTOP") || a == XA_WM_NAME || a == XA_WM_CLASS) refresh();
       else if (a == app.atom("_PERCH_MENUS")) bar.redraw();
       return false;
+    }
+    if (e.type == ClientMessage && e.xclient.message_type == app.atom("_PERCH_LAUNCH")) {
+      if (char* n = XGetAtomName(app.dpy, Atom(e.xclient.data.l[0]))) { dock.starting(n); XFree(n); }
+      return true;
     }
     if (e.type == ClientMessage && e.xclient.message_type == app.atom("_PERCH_PANEL")) {
       if (Atom(e.xclient.data.l[0]) == app.atom("MENU")) pad.toggle_(); else { repoll(); resound(); }

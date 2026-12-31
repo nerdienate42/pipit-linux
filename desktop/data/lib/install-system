@@ -8,6 +8,7 @@
 #   mode=part   ERASES the partition "place" and leaves the others alone
 #   size=MB     how large Pipit becomes with mode disk or free; without it Pipit takes everything
 #   home=rest   what is left becomes a partition for the user's files, or home=/dev/...: an existing ext4 partition, kept as it is
+#   phrase=...  encrypts Pipit (LUKS), and a new partition for files too, with this passphrase. What starts the computer stays readable, on a partition of its own
 # Progress goes to /run/perch-install/status as "percent text".
 # With --places it only lists where Pipit could go: tab-separated lines, "disk" and then "place" for each choice on it,
 # and "part" and "gap" for everything on the disk, in order.
@@ -222,7 +223,7 @@ if [ "${1:-}" = --places ]; then
     parts=$(lsblk -nrpo NAME,TYPE "$d" | awk '$2=="part"{print $1}' | sort -V)
     holds=
     for p in $parts; do
-      n=$(lsblk -dno LABEL "$p"); f=$(lsblk -dno FSTYPE "$p"); [ -n "$n" ] || { [ "$f" = ntfs ] && n="Another system's files" || n=$f; }
+      n=$(lsblk -dno LABEL "$p"); f=$(lsblk -dno FSTYPE "$p"); [ "$f" != crypto_LUKS ] || n="An encrypted system"; [ -n "$n" ] || { [ "$f" = ntfs ] && n="Another system's files" || n=$f; }
       [ -n "$n" ] && holds+="${holds:+, }$n"
     done
     [ -n "$parts" ] || holds=$(lsblk -dno FSTYPE "$d")
@@ -304,21 +305,40 @@ fi
 [[ $host =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$ ]] || fail "The computer name is not valid."
 [[ $name != *[:,]* ]] || fail "The name cannot contain ':' or ','."
 [ -n "${O[password]:-}" ] || fail "A password is required."
+crypt=; BOOT=1024
+if [ -n "${O[phrase]:-}" ]; then
+  crypt=1; modprobe dm-crypt 2>/dev/null || true
+  command -v cryptsetup >/dev/null || fail "This installer cannot encrypt disks."
+  [ ${#O[phrase]} -ge 8 ] || fail "The passphrase of the disk needs at least 8 characters."
+  [ ! -e /dev/mapper/pipit ] && [ ! -e /dev/mapper/pipit-files ] || fail "An encrypted Pipit is open. Restart the computer and try again."
+  if [ "$table" = dos ] && [ $mode != disk ]; then  # it needs one partition more, which old tables may have no place for
+    spot=${from:-}; [ $mode = free ] || spot=$(begin_of "$place")
+    if [ -z "$(sfdisk -d "$disk" | tr -d ' ' | awk -F'[=,]' -v s="$spot" '/type=(5|f|85)(,|$)/ {if (s >= $2 && s < $2 + $4) print 1}')" ]; then
+      main=$(sfdisk -d "$disk" | awk -F'[ ,:=]+' '/^\/dev/ {n=$1; sub(/.*[^0-9]/, "", n); if (n < 5) c++} END {print c+0}')
+      need=2; [ $mode = free ] || need=1; [ "$files" != rest ] || need=$((need + 1))
+      [ $((main + need)) -le 4 ] || fail "The old partition table of this disk has no room for the extra partition that encryption needs."
+    fi
+  fi
+fi
 [[ $layout =~ ^[a-z]+$ && $variant =~ ^[a-z0-9_-]*$ ]] || fail "The keyboard layout is not valid."
 [[ $zone != *..* && -f /usr/share/zoneinfo/$zone ]] || fail "The time zone is not valid."
 mkdir -p $T
 cleanup() {
   set +e
+  [ -n "${awake:-}" ] && kill "$awake" 2>/dev/null
   [ -n "${copier:-}" ] && kill "$copier" 2>/dev/null
-  for m in sys/firmware/efi/efivars sys proc dev/pts dev run home boot/efi; do mountpoint -q "$T/$m" && umount "$T/$m"; done
+  for m in sys/firmware/efi/efivars sys proc dev/pts dev run home boot/efi boot; do mountpoint -q "$T/$m" && umount "$T/$m"; done
   mountpoint -q $T && umount $T
+  if [ -n "${crypt:-}" ]; then for m in pipit-files pipit; do [ ! -e /dev/mapper/$m ] || cryptsetup close $m; done; fi
   rmdir $T 2>/dev/null
 }
 trap cleanup EXIT
+systemd-inhibit --what=sleep:handle-lid-switch --who=Pipit --why="Installing Pipit" sleep 4h < /dev/null > /dev/null 2>&1 & awake=$!  # a closed lid can wait
 
 # ---- disk
 step 1 "Preparing the disk"
-freshesp=; freshfiles=
+freshesp=; freshfiles=; boot=
+LINUX=0FC63DAF-8483-4772-8E79-3D69D8477DE4
 MB=$((1048576 / ss))
 if [ $mode = disk ]; then
   release "$disk"
@@ -328,13 +348,16 @@ if [ $mode = disk ]; then
     # Old-style BIOS computers load GRUB from here. ARM has no such firmware.
     [ "$(uname -m)" = x86_64 ] && echo "size=1MiB, type=$BIOSBOOT, name=boot"
     echo "size=512MiB, type=$ESP, name=EFI"
-    echo "${own:+size=${own}MiB, }type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name=Pipit"
+    [ -z "$crypt" ] || echo "size=${BOOT}MiB, type=$LINUX, name=Start"
+    echo "${own:+size=$((own - ${crypt:-0} * BOOT))MiB, }type=$LINUX, name=Pipit"
     [ "$files" != rest ] || echo "type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name=Files"
   } | sfdisk -q --wipe always --wipe-partitions always "$disk" || fail "The disk could not be partitioned."
   udevadm settle
   mapfile -t parts < <(lsblk -nrpo NAME,TYPE "$disk" | awk '$2=="part"{print $1}' | sort -V)
   if [ "$files" = rest ]; then files=${parts[-1]}; freshfiles=1; unset 'parts[-1]'; fi
-  root=${parts[-1]}; esp=${parts[-2]}; freshesp=1
+  root=${parts[-1]}; unset 'parts[-1]'
+  if [ -n "$crypt" ]; then boot=${parts[-1]}; unset 'parts[-1]'; fi
+  esp=${parts[-1]}; freshesp=1
 else
   if [ -n "$uefi" ] && [ -n "$esp" ]; then  # the boot partition is shared, so look before anything is written
     release "$esp"
@@ -342,7 +365,17 @@ else
     room=$(df -k --output=avail $T | tail -1); umount $T
     [ "$room" -ge 12000 ] || fail "The EFI partition $esp is full. Pipit needs 12 MB there."
   fi
-  if [ $mode = part ]; then
+  if [ $mode = part ] && [ -n "$crypt" ]; then  # makes room for two: from here on it is free space of exactly this size
+    release "$place"; wipefs -afq "$place"
+    number=$(number_of "$place"); fit "$(begin_of "$place")" $(($(begin_of "$place") + $(blockdev --getsize64 "$place") / ss - 1))
+    sfdisk -q --no-reread --delete "$disk" "$number" || fail "The partition could not be replaced."
+    partx -d --nr "$number" "$disk" 2>/dev/null || true
+    [ "$table" != dos ] || [ "$number" -lt 5 ] || { partx -d --nr 5: "$disk" 2>/dev/null || true; partx -a --nr 5: "$disk" 2>/dev/null || true; }
+    reread
+    # Those behind it may have moved up a number
+    [ -z "$files" ] || [ -b "$files" ] || fail "The partition for your files has a new number now. Look again and choose it once more."
+  fi
+  if [ $mode = part ] && [ -z "$crypt" ]; then
     root=$place
     release "$root"
     wipefs -afq "$root"
@@ -357,11 +390,14 @@ else
       if [ -n "$uefi" ] && [ -z "$esp" ]; then script+="start=$at, size=$((512 * MB)), type=$ESP, name=EFI"$'\n'; newesp=$at; at=$((at + 512 * MB)); left=$((left - 512 * MB)); fi
       if [ -z "$uefi" ] && [ -z "$biosboot" ]; then script+="start=$at, size=$MB, type=$BIOSBOOT, name=boot"$'\n'; at=$((at + MB)); left=$((left - MB)); fi
       divide
-      script+="start=$at, size=$mine, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name=Pipit"
+      if [ -n "$crypt" ]; then script+="start=$at, size=$((BOOT * MB)), type=$LINUX, name=Start"$'\n'; newboot=$at; at=$((at + BOOT * MB)); mine=$((mine - BOOT * MB)); left=$((left - BOOT * MB)); fi
+      script+="start=$at, size=$mine, type=$LINUX, name=Pipit"
       [ "$files" != rest ] || script+=$'\n'"start=$rest, size=$((left - mine)), type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name=Files"
     else
       # inside an extended partition each one needs a megabyte for its own table
-      at=$((at + MB)); left=$((left - MB)); divide; script="start=$at, size=$mine, type=83"
+      at=$((at + MB)); left=$((left - MB)); divide
+      if [ -n "$crypt" ]; then b=$(((BOOT + 1) * MB)); script="start=$at, size=$((BOOT * MB)), type=83"$'\n'; newboot=$at; at=$((at + b)); mine=$((mine - b)); left=$((left - b)); fi
+      script+="start=$at, size=$mine, type=83"
       [ "$files" != rest ] || script+=$'\n'"start=$((rest + MB)), size=$((left - mine - MB)), type=83"
     fi
     sfdisk -d "$disk" > /run/perch-install/partitions-before
@@ -369,6 +405,7 @@ else
     partprobe "$disk" 2>/dev/null || partx -u "$disk" 2>/dev/null || true
     udevadm settle
     root=$(found_at "$at"); [ -b "$root" ] || fail "The new partition did not appear."
+    if [ -n "$crypt" ]; then boot=$(found_at "$newboot"); [ -b "$boot" ] || fail "The new partition did not appear."; fi
     if [ -n "${newesp:-}" ]; then esp=$(found_at "$newesp"); [ -b "$esp" ] || fail "The boot partition did not appear."; freshesp=1; fi
     if [ "$files" = rest ]; then
       [ "$table" = gpt ] || rest=$((rest + MB))
@@ -378,10 +415,29 @@ else
 fi
 [ $mode = disk ] || [ -n "$uefi" ] || esp=   # an old-style start leaves the other system's EFI partition alone
 if [ -n "$freshesp" ]; then mkfs.vfat -F 32 -n PIPIT-BOOT "$esp" >/dev/null || fail "The boot partition could not be formatted."; fi
+if [ -n "$crypt" ]; then
+  step 3 "Encrypting the disk"
+  lock() {  # partition, name: from here on only the open one is used
+    wipefs -afq "$1"
+    printf '%s' "${O[phrase]}" | cryptsetup luksFormat -q --type luks2 --label "$2-crypt" --key-file - "$1" || fail "The disk could not be encrypted."
+    printf '%s' "${O[phrase]}" | cryptsetup open --allow-discards --key-file - "$1" "$2" || fail "The encrypted disk could not be opened."
+  }
+  mkfs.ext4 -qF -L pipit-start "$boot" || fail "The disk could not be formatted."
+  rootcrypt=$root; lock "$root" pipit; root=/dev/mapper/pipit
+  if [ -n "$freshfiles" ]; then
+    filescrypt=$files; lock "$files" pipit-files; files=/dev/mapper/pipit-files
+    # Opened with a key that lies on the encrypted system, so there is one question at the start. The passphrase opens it as well.
+    (umask 077; head -c 64 /dev/urandom > /run/perch-install/files.key)
+    printf '%s' "${O[phrase]}" | cryptsetup luksAddKey -q --key-file - "$filescrypt" /run/perch-install/files.key || fail "The partition for your files could not be encrypted."
+  fi
+  unset 'O[phrase]'
+fi
 mkfs.ext4 -qF -L pipit "$root" || fail "The disk could not be formatted."
 [ -z "$freshfiles" ] || { wipefs -afq "$files"; mkfs.ext4 -qF -m 0 -L files "$files" || fail "The partition for your files could not be formatted."; }
 udevadm settle
 mount "$root" $T
+mkdir -p $T/boot
+[ -z "$boot" ] || mount "$boot" $T/boot
 mkdir -p $T/boot/efi
 
 # ---- files
@@ -406,6 +462,14 @@ step 72 "Setting up your account"
 cat > $T/etc/fstab <<F
 UUID=$(blkid -s UUID -o value "$root") /         ext4 noatime,errors=remount-ro 0 1
 F
+[ -z "$boot" ] || echo "UUID=$(blkid -s UUID -o value "$boot") /boot     ext4 noatime           0 2" >> $T/etc/fstab
+if [ -n "$crypt" ]; then
+  echo "pipit UUID=$(blkid -s UUID -o value "$rootcrypt") none luks,discard" >> $T/etc/crypttab
+  if [ -n "$freshfiles" ]; then
+    install -d -m700 $T/etc/cryptsetup-keys.d; install -m600 /run/perch-install/files.key $T/etc/cryptsetup-keys.d/pipit-files.key; shred -u /run/perch-install/files.key
+    echo "pipit-files UUID=$(blkid -s UUID -o value "$filescrypt") /etc/cryptsetup-keys.d/pipit-files.key luks,discard" >> $T/etc/crypttab
+  fi
+fi
 [ -z "$esp" ] || echo "UUID=$(blkid -s UUID -o value "$esp")  /boot/efi vfat umask=0077        0 1" >> $T/etc/fstab
 [ -z "$files" ] || echo "UUID=$(blkid -s UUID -o value "$files") /home     ext4 noatime           0 2" >> $T/etc/fstab
 echo "$host" > $T/etc/hostname

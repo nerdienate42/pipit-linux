@@ -1,0 +1,3 @@
+#!/bin/sh
+[ "$1" != prereqs ] || { echo; exit 0; }
+[ ! -s /etc/pipit.keys ] || keymap load /etc/pipit.keys || true

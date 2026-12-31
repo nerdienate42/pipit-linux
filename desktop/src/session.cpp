@@ -1,9 +1,12 @@
 // perch-session: prepares the X session, starts and supervises the desktop, and locks the screen.
 //   --lock, --saver, --restart, --logout, --reboot, --poweroff talk to the running session.
 #include "input.h"
+#include "power.h"
 #include "screens.h"
 #include <X11/Xatom.h>
 #include <X11/cursorfont.h>
+#include <X11/XF86keysym.h>
+#include <X11/extensions/dpms.h>
 #include <X11/extensions/scrnsaver.h>
 #include <cerrno>
 #include <csignal>
@@ -48,15 +51,18 @@ XWindow cover = 0;
 int inhibitor = -1;
 sd_bus* bus = nullptr;
 
+int inhibit(const char* what, const char* why, const char* how) {
+  sd_bus_message* r = nullptr;
+  int fd = -1, kept = -1;
+  if (sd_bus_call_method(bus, "org.freedesktop.login1", "/org/freedesktop/login1", "org.freedesktop.login1.Manager", "Inhibit", nullptr, &r, "ssss", what, "Perch", why, how) >= 0 && sd_bus_message_read(r, "h", &fd) >= 0)
+    kept = fcntl(fd, F_DUPFD_CLOEXEC, 3);
+  sd_bus_message_unref(r);
+  return kept;
+}
 void allowSleep() { if (inhibitor >= 0) close(inhibitor); inhibitor = -1; }
 void delaySleep() {  // logind waits for us before the computer sleeps, so the lock is up before the picture is gone
   if (!bus || inhibitor >= 0) return;
-  sd_bus_message* r = nullptr;
-  int fd = -1;
-  if (sd_bus_call_method(bus, "org.freedesktop.login1", "/org/freedesktop/login1", "org.freedesktop.login1.Manager", "Inhibit", nullptr, &r, "ssss",
-                         "sleep", "Perch", "Locks the screen", "delay") >= 0 && sd_bus_message_read(r, "h", &fd) >= 0)
-    inhibitor = fcntl(fd, F_DUPFD_CLOEXEC, 3);
-  sd_bus_message_unref(r);
+  inhibitor = inhibit("sleep", "Locks the screen", "delay");
 }
 void lock() {
   if (!hasPassword) return allowSleep();
@@ -76,11 +82,7 @@ void startSaver() {
   locker = spawn("perch-lock", "--saver");
 }
 void checkPassword(std::function<void()> then = nullptr) {
-  app.exec({"passwd", "-S"}, [then](string o, int st) {
-    auto f = split(o, ' ');
-    hasPassword = !st && f.size() > 1 && f[1] == "P";
-    if (then) then();
-  });
+  perch::hasPassword([then](bool yes) { hasPassword = yes; if (then) then(); });
 }
 int onSleep(sd_bus_message* m, void*, sd_bus_error*) {
   int going = 0;
@@ -103,22 +105,61 @@ void openBus() {
   delaySleep();
   app.watch(sd_bus_get_fd(bus), [] { while (sd_bus_process(bus, nullptr) > 0) {} });
 }
+// ---- when nobody is there: screensaver, lock, screen off, sleep
+
+bool plugged = true;
+int lockAfter() { return std::clamp(config::getInt("lockafter", 10), 0, 500); }
+int saverAfter() { return std::clamp(config::getInt("saverafter", 5), 0, 500); }
+int firstOf(std::initializer_list<int> v) { int m = 0; for (int x : v) if (x && (!m || x < m)) m = x; return m; }
+int idleStart() { return firstOf({lockAfter(), saverAfter(), Power::canSleep() ? Power::sleepAfter(plugged) : 0}); }
 void idleTime() {  // the X server's screen saver clock; players hold it back while a film runs
-  int lockAfter = std::clamp(config::getInt("lockafter", 10), 0, 500), saverAfter = std::clamp(config::getInt("saverafter", 5), 0, 500);
-  int minutes = lockAfter && saverAfter ? std::min(lockAfter, saverAfter) : std::max(lockAfter, saverAfter);
-  XSetScreenSaver(app.dpy, minutes * 60, 0, DontPreferBlanking, DontAllowExposures);
+  XSetScreenSaver(app.dpy, idleStart() * 60, 0, DontPreferBlanking, DontAllowExposures);
+  int off = Power::screenOff(plugged) * 60, a, b;
+  if (!DPMSQueryExtension(app.dpy, &a, &b)) return;
+  if (off) { DPMSSetTimeouts(app.dpy, 0, 0, CARD16(off)); DPMSEnable(app.dpy); } else DPMSSetTimeouts(app.dpy, 0, 0, 0);
 }
-int lockTimer = 0;
+vector<int> due;  // timers that run while nobody is there
 void idle(bool on) {
-  if (lockTimer) app.cancel(lockTimer);
-  lockTimer = 0;
+  for (int t : due) app.cancel(t);
+  due.clear();
   if (!on || leaving) return;
-  int lockAfter = std::clamp(config::getInt("lockafter", 10), 0, 500), saverAfter = std::clamp(config::getInt("saverafter", 5), 0, 500);
-  auto shut = [] { lockTimer = 0; checkPassword([] { lock(); }); };
-  if (saverAfter && (!lockAfter || saverAfter <= lockAfter)) startSaver();
-  else return shut();
-  if (lockAfter == saverAfter) shut();
-  else if (lockAfter) lockTimer = app.timer((lockAfter - saverAfter) * 60000, shut);
+  int from = idleStart();
+  auto at = [&](int minutes, std::function<void()> f) { if (!minutes) return; if (minutes <= from) f(); else due.push_back(app.timer((minutes - from) * 60000, f)); };
+  int saver = saverAfter(), lock_ = lockAfter();
+  if (!lock_ || saver <= lock_) at(saver, startSaver);  // a lock that comes first has the same picture
+  at(lock_, [] { checkPassword([] { lock(); }); });
+  if (Power::canSleep()) at(Power::sleepAfter(plugged), [] {
+    XScreenSaverInfo i{};
+    if (XScreenSaverQueryInfo(app.dpy, app.root, &i) && i.idle > 50000) launch({"systemctl", "suspend"});  // somebody may be at the lock screen
+  });
+}
+
+// The lid and the power button are logind's affair, unless something else was chosen
+int lidHold = -1, keyHold = -1;
+string lidFile;
+bool lidShut = false;
+bool isShut() { return !lidFile.empty() && readFile(lidFile).find("closed") != string::npos; }
+void holdButtons() {
+  auto hold = [](int& fd, bool want, const char* what) {
+    if (want && fd < 0 && bus) fd = inhibit(what, "Chosen in Settings, Power", "block");
+    if (!want && fd >= 0) { close(fd); fd = -1; }
+  };
+  hold(lidHold, config::get("lid", "sleep") != "sleep", "handle-lid-switch");
+  hold(keyHold, config::get("powerkey", "off") != "off", "handle-power-key");
+}
+void powerButton() {
+  string k = config::get("powerkey", "off");
+  if (k == "sleep") launch({"systemctl", "suspend"});
+  else if (k == "lock") checkPassword([] { lock(); });
+}
+void watchPower() {
+  bool now = Power::read().plugged;
+  if (now != plugged) { plugged = now; idleTime(); }
+  if (lidHold < 0) return;
+  bool shut = isShut();
+  if (shut && !lidShut && config::get("lid") == "lock") { checkPassword([] { lock(); }); app.timer(1500, [] { if (isShut()) { DPMSForceLevel(app.dpy, DPMSModeOff); XFlush(app.dpy); } }); }
+  if (!shut && lidShut) { DPMSForceLevel(app.dpy, DPMSModeOn); XResetScreenSaver(app.dpy); XFlush(app.dpy); }
+  lidShut = shut;
 }
 
 // ---- parts
@@ -175,7 +216,7 @@ void reap() {
     bool saver = saving;
     saving = false;
     if (!locked && saver) idle(false);  // the screensaver ended, and nothing was locked
-    else if (WIFEXITED(st) && !WEXITSTATUS(st)) { locked = false; if (restartLater) restart(); }
+    else if (WIFEXITED(st) && !WEXITSTATUS(st)) { locked = false; idle(false); if (restartLater) restart(); }
     else { usleep(100000); locker = spawn("perch-lock"); }  // it died without a password: cover the screen again
   }
   startParts();
@@ -221,16 +262,10 @@ int main(int argc, char** argv) {
   setenv("XDG_CURRENT_DESKTOP", "Perch", 1);
   setenv("XDG_SESSION_TYPE", "x11", 1);
   run("dbus-update-activation-environment --systemd DISPLAY XAUTHORITY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XCURSOR_THEME XCURSOR_SIZE >/dev/null 2>&1");
-  run("xset -b dpms 0 0 900 2>/dev/null");
-  string res = config::get("resolution");
-  bool safe = !res.empty();
-  for (char c : res) safe &= isalnum((unsigned char)c) || strchr("-x:.", c);
-  size_t colon = res.find(':');
-  int rw = 0, rh = 0;
-  if (safe && colon != string::npos && sscanf(res.c_str() + colon + 1, "%dx%d", &rw, &rh) == 2 && rw >= 320 && rh >= 200)
-    run("{ " + sizeCommand(res.substr(0, colon), rw, rh) + "; } >/dev/null 2>&1");
+  run("xset -b 2>/dev/null");
+  ScreenFit::atOnce();
   string kb = config::get("keyboard");
-  safe = !kb.empty();
+  bool safe = !kb.empty();
   for (char c : kb) safe &= isalnum((unsigned char)c) || strchr("-_:", c);
   if (safe) {
     size_t v = kb.find(':');
@@ -252,6 +287,7 @@ int main(int argc, char** argv) {
   if (XScreenSaverQueryExtension(app.dpy, &saver, &err)) XScreenSaverSelectInput(app.dpy, app.root, ScreenSaverNotifyMask);
   app.filter = [&](XEvent& e) {
     if (pointers.event(e)) return true;
+    if (e.type == KeyPress && e.xkey.window == app.root && XLookupKeysym(&e.xkey, 0) == XF86XK_PowerOff) { powerButton(); return true; }
     if (fit.event(e)) return true;
     if (e.type == saver + ScreenSaverNotify) {
       if (((XScreenSaverNotifyEvent&)e).state == ScreenSaverOn) idle(true); else if (!locker) idle(false);
@@ -278,15 +314,21 @@ int main(int argc, char** argv) {
     }
     return false;
   };
-  app.onConfig = [] { idleTime(); pointers.apply(); toolkits.apply(); };
+  app.onConfig = [] { idleTime(); holdButtons(); pointers.apply(); toolkits.apply(); };
   XDeleteProperty(app.dpy, app.root, app.atom("_PERCH_ENDING"));
   long yes = 1;
   XChangeProperty(app.dpy, app.root, app.atom("_PERCH_CAN_END"), XA_CARDINAL, 32, PropModeReplace, (unsigned char*)&yes, 1);
   pointers.start();
   toolkits.start();
+  plugged = Power::read().plugged;
   idleTime();
   checkPassword();
   openBus();
+  lidFile = Power::lidFile();
+  lidShut = isShut();
+  holdButtons();
+  XGrabKey(app.dpy, XKeysymToKeycode(app.dpy, XF86XK_PowerOff), AnyModifier, app.root, True, GrabModeAsync, GrabModeAsync);
+  app.timer(3000, watchPower, true);
   startParts();
   if (liveSession() && !getenv("PERCH_WELCOMED")) {  // what most people start the stick for. Closing it leaves the desktop to look around
     setenv("PERCH_WELCOMED", "1", 1);

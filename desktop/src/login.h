@@ -1,6 +1,7 @@
 // What the login screen and the lock screen share: clock, account picture, password field.
 #pragma once
 #include "perch.h"
+#include "power.h"
 #include <X11/XKBlib.h>
 #include <algorithm>
 #include <cmath>
@@ -11,7 +12,8 @@ namespace perch {
 class LoginView : public View {
  public:
   string user, fullName, note;
-  TextField password;
+  TextField password, name;
+  bool askName = false;  // of someone who is not in the list, such as from a domain
   bool busy = false;
   long long shakeFrom = 0;
   cairo_surface_t* back = nullptr;
@@ -24,6 +26,8 @@ class LoginView : public View {
     password.placeholder = "Password";
     password.onEnter = [this] { if (!busy) { busy = true; note = ""; submit(password.text); redraw(); } };
     password.onChange = [this] { note = ""; };
+    name.onEnter = [this] { focus = &password; redraw(); };
+    name.onChange = [this] { note = ""; };
     focus = &password;
     cover();
   }
@@ -44,7 +48,11 @@ class LoginView : public View {
     shakeFrom = now();
     redraw();
   }
-  bool key(const Key& k) override { if (k.sym == XK_Escape) { password.set(""); note = ""; } return true; }
+  bool key(const Key& k) override {
+    if (k.sym == XK_Escape) { password.set(""); note = ""; }
+    if (askName && (k.sym == XK_Tab || k.sym == XK_ISO_Left_Tab)) { focus = focus == &name ? &password : &name; redraw(); }
+    return true;
+  }
 
   // Buttons along the bottom edge: icon, label, action
   struct Foot { string icon, label; std::function<void()> action; };
@@ -53,13 +61,22 @@ class LoginView : public View {
 
   void paint(Canvas& c) override {
     App& a = App::get();
-    string wall = config::get("wallpaper", "tide"), k = wall + std::to_string(pw) + "x" + std::to_string(ph);
+    string wall = config::get("wallpaper", "tide"), k = wall;
+    auto all = a.screens();
+    for (auto& s : all) k += " " + std::to_string(s.x) + "," + std::to_string(s.y) + "," + std::to_string(s.w) + "," + std::to_string(s.h);
     if (k != backKey) {
       backKey = k;
       if (back) cairo_surface_destroy(back);
       back = cairo_image_surface_create(CAIRO_FORMAT_RGB24, pw, ph);
       cairo_t* cr = cairo_create(back);
-      drawWallpaper(cr, pw, ph, wall);
+      for (auto& s : all) {  // each monitor its own
+        cairo_save(cr);
+        cairo_rectangle(cr, s.x, s.y, s.w, s.h);
+        cairo_clip(cr);
+        cairo_translate(cr, s.x, s.y);
+        drawWallpaper(cr, s.w, s.h, wall);
+        cairo_restore(cr);
+      }
       cairo_set_source_rgba(cr, 0.03, 0.04, 0.12, 0.26);
       cairo_paint(cr);
       cairo_destroy(cr);
@@ -72,7 +89,7 @@ class LoginView : public View {
 
     Color white = rgb(0xFFFFFF);
     double sx = 0, sy = 0, sw = w, sh = h;
-    for (auto& s : a.screens()) if (s.primary) { sx = s.x / a.scale; sy = s.y / a.scale; sw = s.w / a.scale; sh = s.h / a.scale; }
+    for (auto& s : all) if (s.primary) { sx = s.x / a.scale; sy = s.y / a.scale; sw = s.w / a.scale; sh = s.h / a.scale; }
     double mid = sx + sw / 2;
     time_t t = time(nullptr);
     char b[64];
@@ -87,7 +104,7 @@ class LoginView : public View {
     Rect av{mid - 36, y - 20, 72, 72};
     c.gradient(av, 36, rgb(0xFFFFFF, 0.42), rgb(0xFFFFFF, 0.20));
     c.stroke(av, rgb(0xFFFFFF, 0.5), 36, 1);
-    string name = fullName.empty() ? user : fullName;
+    string name = askName ? "" : fullName.empty() ? user : fullName;
     if (name.empty()) c.icon("user", av.inset(18), white);
     else {
       size_t n = nextChar(name, 0);
@@ -95,7 +112,15 @@ class LoginView : public View {
       if (first.size() == 1) first[0] = char(toupper(first[0]));
       c.text(first, av, white, {32, true, false, false, 0});
     }
-    c.text(name, {mid - 200, y + 58, 400, 28}, white, {16, true, false, false, 0});
+    if (askName) {
+      Rect n{mid - 120, y + 56, 240, 34};
+      c.fill(n, rgb(0xFFFFFF, focus == &this->name ? 0.24 : 0.14), 17);
+      c.stroke(n, rgb(0xFFFFFF, focus == &this->name ? 0.55 : 0.28), 17);
+      const string& s = this->name.text;
+      double tw = c.text(s.empty() ? "User name" : s, {n.x + 16, n.y, n.w - 32, n.h}, rgb(0xFFFFFF, s.empty() ? 0.65 : 1), {13.5});
+      if (focus == &this->name) c.fill({n.x + 16 + (s.empty() ? -2 : std::min(tw, n.w - 32) + 1), n.y + 9, 1.5, 16}, white);
+      zone(c, n, [this](const Mouse&) { focus = &this->name; redraw(); });
+    } else c.text(name, {mid - 200, y + 58, 400, 28}, white, {16, true, false, false, 0});
 
     double dx = 0;
     if (shakeFrom) {
@@ -109,8 +134,9 @@ class LoginView : public View {
     for (size_t i = 0; i < password.text.size(); i = nextChar(password.text, i)) dots++;
     Rect in{f.x + 16, f.y, f.w - 58, f.h};
     if (busy) c.text("Checking…", in, rgb(0xFFFFFF, 0.75), {13.5});
-    else if (!dots) { c.text("Password", in, rgb(0xFFFFFF, 0.65), {13.5}); c.fill({in.x - 2, f.y + 11, 1.5, 16}, white); }
+    else if (!dots) { c.text("Password", in, rgb(0xFFFFFF, 0.65), {13.5}); if (!askName || focus == &password) c.fill({in.x - 2, f.y + 11, 1.5, 16}, white); }
     else for (size_t i = 0; i < std::min<size_t>(dots, 15); i++) c.fill({in.x + double(i) * 12, f.y + 15.5, 7, 7}, white, 3.5);
+    if (askName) zone(c, f, [this](const Mouse&) { focus = &password; redraw(); });
     Rect go{f.x + f.w - 34, f.y + 4, 30, 30};
     c.fill(go, rgb(0xFFFFFF, hovering(go) ? 0.45 : 0.28), 15);
     c.icon("arrow", go.inset(7), white);

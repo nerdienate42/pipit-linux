@@ -9,8 +9,8 @@ desktop environment written from scratch in C++20 for X11 and OpenGL.
 
 | File in [Releases](https://github.com/nerdienate42/pipit-linux/releases) | For |
 |---|---|
-| `pipit-linux-0.1.4-amd64.iso` | Intel and AMD PCs, BIOS or UEFI |
-| `pipit-linux-0.1.4-arm64.iso` | ARM machines with UEFI firmware, and virtual machines on Apple silicon (UTM, Parallels, VMware) |
+| `pipit-linux-0.1.5-amd64.iso` | Intel and AMD PCs, BIOS or UEFI |
+| `pipit-linux-0.1.5-arm64.iso` | ARM machines with UEFI firmware, and virtual machines on Apple silicon (UTM, Parallels, VMware) |
 
 ## System Requirements
 
@@ -21,11 +21,11 @@ desktop environment written from scratch in C++20 for X11 and OpenGL.
 
 ## Try It and Install It
 
-1. Write the ISO to a USB stick with balenaEtcher or Rufus ("DD image" mode), or with `sudo dd if=pipit-linux-0.1.4-amd64.iso of=/dev/sdX bs=4M conv=fsync status=progress`.
+1. Write the ISO to a USB stick with balenaEtcher or Rufus ("DD image" mode), or with `sudo dd if=pipit-linux-0.1.5-amd64.iso of=/dev/sdX bs=4M conv=fsync status=progress`.
 2. Boot from the stick. A live session starts, with the installer open. If the screen stays black, choose "safe graphics" in the boot menu.
 3. Install to a whole disk, to free space, or to a partition beside another system. Make a backup first.
 
-Connect to the internet during the installation and Firefox and all updates are installed too. The disk is not encrypted.
+Connect to the internet during the installation and Firefox and all updates are installed too. The installer can encrypt the disk; the passphrase is then asked at every start, and without it the files are lost.
 
 ## Keyboard Shortcuts
 
@@ -37,6 +37,7 @@ Connect to the internet during the installation and Firefox and all updates are 
 | Super+E / Super+I | Files / Settings |
 | Alt+Tab | Switch windows |
 | Super+arrows | Half screen, maximize, restore, minimize |
+| Super+Shift+Left / Right | Send the window to another display |
 | Super+1..4, with Shift | Go to a workspace, send the window there |
 | Super+D | Show the desktop |
 | Alt+F4, Super+Q | Close the window |
@@ -53,7 +54,7 @@ From Mozilla: Firefox, which is not on the ISO. It is downloaded from their own 
 
 From Debian: kernel, systemd, the Xorg display server, cairo and pango (drawing and text shaping),
 greetd and PAM (checking passwords), Mesa, poppler (reading PDF), mpv and FFmpeg (decoding films and music),
-CUPS and SANE (printing and scanning), BlueZ, ufw, NetworkManager, PipeWire, fonts, firmware.
+CUPS and SANE (printing and scanning), BlueZ, ufw, NetworkManager, WireGuard and OpenVPN, SSSD (domain accounts, downloaded when you join one), cryptsetup (disk encryption), PipeWire, fonts, firmware.
 
 ## Build It Yourself
 

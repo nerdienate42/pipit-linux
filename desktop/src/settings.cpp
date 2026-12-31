@@ -1,10 +1,13 @@
-// perch-settings: how the desktop looks, screens, sound, networks, Bluetooth, keyboard, printers, security, updates, time.
+// perch-settings: how the desktop looks, screens, sound, networks, Bluetooth, keyboard, printers, users, security, updates, time.
 #include "bluetooth.h"
 #include "picture.h"
+#include "power.h"
 #include "dialog.h"
 #include "layouts.h"
 #include "netpage.h"
-#include "screens.h"
+#include "displaypage.h"
+#include "sounds.h"
+#include "userpage.h"
 #include <cairo/cairo-xlib.h>
 #include <cmath>
 #include <cstdlib>
@@ -21,33 +24,42 @@ App& app = App::get();
 
 class Settings : public View {
  public:
-  enum Page { Appearance, Displays, SoundPage, Network, Bluetooth, Pointer, Keyboard, Printers, Security, Updates, Clock, About, Count } page = Appearance;
-  struct Mode { string output, size; bool current; };
-  struct Output { string name; vector<Mode> modes; string wants = ""; };  // wants: the size it prefers
-  vector<Output> outputs;
+  // What people come for most stands on top
+  enum Page { Network, Bluetooth, SoundPage, Displays, Wallpapers, Appearance, PowerPage, Updates, Users, Security, Pointer, Keyboard, Printers, Clock, About, Count } page = Network;
+  struct Tab { const char *id, *name, *icon; unsigned tint; };
+  static constexpr Tab tabs[] = {{"network", "Network", "wired", 0x1E9E57}, {"bluetooth", "Bluetooth", "bluetooth", 0x1668E3}, {"sound", "Sound", "volume", 0xD93A74}, {"display", "Display", "display", 0x1668E3},
+                                 {"wallpaper", "Wallpaper", "picture", 0x0B8F87}, {"appearance", "Appearance", "paint", 0x7B4DE0}, {"power", "Power", "battery", 0x1E9E57}, {"updates", "Software Update", "refresh", 0x62626C}, {"users", "Users", "users", 0xC96A06}, {"security", "Security", "lock", 0x1E9E57},
+                                 {"pointer", "Mouse & Trackpad", "mouse", 0x0B8F87}, {"keyboard", "Keyboard", "keyboard", 0x62626C}, {"printers", "Printers", "printer", 0x0B8F87}, {"time", "Date and Time", "clock", 0xC96A06}, {"about", "About", "info", 0x62626C}};
   Sound sound;
   string zone_, note;
   vector<string> zones;
-  TextField search, tryLayout, oldPass, newPass, again;
-  bool hasPass = false, changing = false, noteBad = false;
+  TextField search, tryLayout, oldPhrase, newPhrase, again;
+  bool changing = false, noteBad = false, phrase = false;
   double scroll = 0;
   std::map<string, cairo_surface_t*> thumbs;
-  string revertOutput, revertMode;
-  int countdown = 0, countTimer = 0;
   Dialog dialog;
   NetPage network{this, &dialog};
+  DisplayPage display{this, &dialog};
+  SoundDevices devices;
+  Meter meter;
+  UserPage users{this, &dialog, [this](vector<string> t, const string& why, const string& in, std::function<void(string, int)> f) { admin(t, why, f, in); }};
 
-  explicit Settings(const string& start) : View("Settings", 820, 600) {
-    static const char* ids[] = {"appearance", "display", "sound", "network", "bluetooth", "pointer", "keyboard", "printers", "security", "updates", "time", "about"};
-    for (int i = 0; i < Count; i++) if (start == ids[i]) page = Page(i);
+  explicit Settings(const string& start) : View("Settings", 820, 624) {
+    for (int i = 0; i < Count; i++) if (start == tabs[i].id) page = Page(i);
     search.placeholder = "Search cities";
     search.onChange = [this] { scroll = 0; };
     tryLayout.placeholder = "Type here to try the layout";
-    oldPass.placeholder = "Current password";
-    newPass.placeholder = "New password";
-    again.placeholder = "Repeat the new password";
-    for (auto f : {&oldPass, &newPass, &again}) { f->secret = true; f->onEnter = [this] { changePassword(); }; }
-    app.timer(2000, [this] { if (page == Network && visible) network.poll(); }, true);
+    for (auto f : {&oldPhrase, &newPhrase, &again}) { f->secret = true; f->onEnter = [this] { changePhrase(); }; }
+    newPhrase.placeholder = "At least 8 characters";
+    devices.changed = [this] { redraw(); };
+    meter.changed = [this] { redraw(); };
+    app.timer(2000, [this] {
+      if (!visible) return;
+      if (page == Network) network.poll();
+      if (page == Displays) display.read(false);
+      if (page == PowerPage) if (Power p = Power::read(); !(p == power)) { power = p; redraw(); }
+      if (page == SoundPage && !captured) readDevices();
+    }, true);
     opened();
     show();
   }
@@ -59,23 +71,25 @@ class Settings : public View {
     noteBad = false;
     blue.scan(false);
     focusField(nullptr);
-    if (page == Displays) readModes();
-    if (page == Security) { checkPassword(); firewall = trim(readFile("/etc/ufw/ufw.conf")).find("ENABLED=yes") != string::npos; }
+    phrase = false;
+    if (page == Displays) display.opened();
+    if (page == Users || page == Security) users.opened();
+    if (page == Security) { encrypted = readCrypt(); firewall = trim(readFile("/etc/ufw/ufw.conf")).find("ENABLED=yes") != string::npos; }
     if (page == Network) network.opened();
     if (page == Bluetooth) openBlue();
     if (page == Printers) findPrinters();
-    if (page == Updates) { readUpdates(); if (access("/run/perch-update/status", F_OK) == 0) followUpdate(); }
-    if (page == SoundPage) readSound([this](Sound s) { sound = s; redraw(); });
+    if (page == Updates) { readUpdates(); readLog(); if (access(UpdateStatus, F_OK) == 0) followUpdate(); }
+    if (page == SoundPage) readDevices(); else meter.stop();
     if (page == Clock) {
       app.exec({"timedatectl", "show", "-p", "Timezone", "--value"}, [this](string o, int) { zone_ = trim(o); redraw(); });
       if (zones.empty()) app.exec({"timedatectl", "list-timezones"}, [this](string o, int st) { if (!st) zones = split(o, '\n'); redraw(); });
     }
   }
   // Runs one of the tasks of /usr/lib/perch/admin; sudo asks for the password in a window of its own
-  void admin(vector<string> task, const string& reason, std::function<void(string, int)> f) {
+  void admin(vector<string> task, const string& reason, std::function<void(string, int)> f, const string& input = "") {
     vector<string> v{"env", "PERCH_REASON=" + reason, "SUDO_ASKPASS=/usr/bin/perch-askpass", "sudo", "-A", "/usr/lib/perch/admin"};
     v.insert(v.end(), task.begin(), task.end());
-    app.exec(v, [this, f](string o, int st) { f(o, st); redraw(); });
+    app.exec(v, [this, f](string o, int st) { f(o, st); redraw(); }, input);
   }
   void say(const string& s, bool bad = false) { note = s; noteBad = bad; redraw(); }
 
@@ -299,7 +313,7 @@ class Settings : public View {
     needsDesktop = oldDesktop();
     struct stat s;
     lastCheck = 0;
-    for (auto p : {"/var/lib/apt/periodic/update-success-stamp", "/var/cache/apt/pkgcache.bin"}) if (!stat(p, &s)) lastCheck = std::max(lastCheck, s.st_mtime);
+    for (auto p : {"/var/lib/apt/periodic/update-success-stamp", "/var/lib/apt/periodic/update-stamp", "/var/cache/apt/pkgcache.bin"}) if (!stat(p, &s)) lastCheck = std::max(lastCheck, s.st_mtime);
     counting = true;
     app.exec({"env", "LC_ALL=C", "apt-get", "-s", "-o", "Debug::NoLocking=true", "--with-new-pkgs", "upgrade"}, [this](string o, int) {
       counting = false;
@@ -337,43 +351,105 @@ class Settings : public View {
       readUpdates();
     });
   }
+  // Follows the update from the click on: what it is doing, how far it is, and what apt says
+  static constexpr const char *UpdateStatus = "/run/perch-update/status", *UpdateLog = "/run/perch-update/log";
+  static long long changed(const char* f) { struct stat s; return stat(f, &s) ? 0 : s.st_mtim.tv_sec * 1000000000LL + s.st_mtim.tv_nsec + (long long)s.st_ino; }
+  string updateDetail;
+  vector<string> logLines;
+  long long logSeen = 0, statusBefore = 0;
+  bool showLog = false, waitingForUpdate = false, logStuck = true;
+  double updateShown = 0, logScroll = 0;
+  void readLog() {
+    long long now = changed(UpdateLog);
+    if (now == logSeen) return;
+    logSeen = now;
+    logLines.clear();
+    for (auto l : split(readFile(UpdateLog), '\n')) {
+      size_t cr = l.rfind('\r', l.size() < 2 ? 0 : l.size() - 2);  // a line that was written over
+      if (cr != string::npos && cr + 1 < l.size()) l = l.substr(cr + 1);
+      while (!l.empty() && (l.back() == '\r' || l.back() == ' ')) l.pop_back();
+      logLines.push_back(l);
+    }
+    while (!logLines.empty() && logLines.back().empty()) logLines.pop_back();
+    if (logStuck) logScroll = 1e9;
+  }
   void followUpdate() {
     if (updateTimer) return;
-    updateTimer = app.timer(500, [this] {
-      string s = trim(readFile("/run/perch-update/status"));
+    auto look = [this] {
+      readLog();
+      if (waitingForUpdate && changed(UpdateStatus) == statusBefore) { redraw(); return; }  // the password is still being asked for
+      waitingForUpdate = false;
+      string s = readFile(UpdateStatus);
+      while (!s.empty() && s.back() == '\n') s.pop_back();
       int p = atoi(s.c_str());
       updating = !s.empty() && p >= 0 && p < 100;
       updateDone = std::max(0, p);
-      updateText = s.find(' ') == string::npos ? "" : s.substr(s.find(' ') + 1);
-      if (!updating) { app.cancel(updateTimer); updateTimer = 0; readUpdates(); }
+      size_t sp = s.find(' '), tab = s.find('\t');
+      updateText = sp == string::npos ? "" : s.substr(sp + 1, tab == string::npos ? tab : tab - sp - 1);
+      updateDetail = tab == string::npos ? "" : s.substr(tab + 1);
+      if (!updating) { app.cancel(updateTimer); updateTimer = 0; updateShown = 0; readUpdates(); }
       redraw();
-    }, true);
+    };
+    updateTimer = app.timer(250, look, true);
+    look();
   }
   void install() {
     note = "";
+    waitingForUpdate = true;
+    updateShown = 0;
+    statusBefore = changed(UpdateStatus);
+    followUpdate();
     admin({"upgrade"}, "Install updates", [this](string o, int st) {
-      if (st && o.find("askpass") == string::npos && o.find("password") == string::npos) say("The updates could not be installed. Details are in /run/perch-update/log", true);
-      if (!st) say("Everything is installed");
+      waitingForUpdate = updating = false;
+      if (updateTimer) { app.cancel(updateTimer); updateTimer = 0; }
+      readLog();
+      if (st && o.find("askpass") == string::npos && o.find("password") == string::npos) { say("The updates could not be installed", true); showLog = true; }
+      if (!st) { fresh.clear(); freshDesktop = ""; say("Everything is installed"); }
       readUpdates();
     });
-    app.timer(1500, [this] { if (!access("/run/perch-update/status", F_OK)) followUpdate(); });
+  }
+  void updateLog(Canvas& c, Rect l) {  // like a terminal
+    c.fill(l, rgb(0x14161C), 14);
+    c.stroke(l, theme().hair, 14);
+    Rect in = l.inset(14, 10);
+    const double lh = 17, all = double(logLines.size()) * lh;
+    double most = std::max(0.0, all - in.h);
+    logScroll = std::min(logScroll, most);
+    logStuck = logScroll > most - lh;
+    c.clip(in);
+    if (logLines.empty()) c.text("Nothing yet", {in.x, in.y, in.w, lh}, rgb(0x8A8F9C), {12, false, true});
+    for (size_t i = size_t(std::max(0.0, logScroll) / lh); i < logLines.size(); i++) {
+      double y = in.y + double(i) * lh - logScroll;
+      if (y > in.y + in.h) break;
+      auto& s = logLines[i];
+      bool bad = s.rfind("E:", 0) == 0 || s.rfind("dpkg: error", 0) == 0;
+      c.text(s, {in.x, y, in.w - 8, lh}, bad ? rgb(0xFF8A80) : s.rfind("# ", 0) == 0 ? rgb(0x7FD1FF) : rgb(0xD6DAE3), {12, false, true});
+    }
+    c.unclip();
+    wheelZone(c, l, [this, most](double d) { logScroll = std::clamp(logScroll + d * 60, 0.0, most); logStuck = logScroll > most - 17; });
+    if (all > in.h) { double k = in.h / all, h = std::max(24.0, in.h * k); c.fill({l.x + l.w - 9, in.y + (in.h - h) * (most > 0 ? logScroll / most : 0), 4, h}, rgb(0xFFFFFF, 0.28), 2); }
   }
   void updates(Canvas& c, Rect r) {
     const Theme& t = theme();
     int n = int(fresh.size()) + !freshDesktop.empty();
-    bool restart = (needsRestart || needsDesktop) && !updating;
-    card(c, {r.x, r.y, r.w, 92});
-    bool good = lastCheck && !n && !restart && !updating && !checking && !counting;
+    bool active = updating || waitingForUpdate, restart = (needsRestart || needsDesktop) && !active;
+    double top = active ? 124 : 92;
+    card(c, {r.x, r.y, r.w, top});
+    bool good = lastCheck && !n && !restart && !active && !checking && !counting;
     c.fill({r.x + 18, r.y + 24, 44, 44}, good ? rgb(0x1E9E57) : t.accent, 22);
     c.icon(good ? "check" : "refresh", {r.x + 28, r.y + 34, 24, 24}, rgb(0xFFFFFF));
-    string head = updating ? updateText + "…" : checking ? "Checking…" : n ? std::to_string(n) + (n == 1 ? " update is ready" : " updates are ready") : counting ? "One moment…" : needsRestart ? "Restart to finish updating" : needsDesktop ? "The desktop was updated" : lastCheck ? "Everything is up to date" : "Look for updates";
+    string head = waitingForUpdate ? "Waiting for your password…" : updating ? updateText + "…" : checking ? "Checking…" : n ? std::to_string(n) + (n == 1 ? " update is ready" : " updates are ready") : counting ? "One moment…" : needsRestart ? "Restart to finish updating" : needsDesktop ? "The desktop was updated" : lastCheck ? "Everything is up to date" : "Look for updates";
     c.text(head, {r.x + 78, r.y + 18, r.w - 240, 28}, t.ink, {16, true});
     char b[80] = "This computer has not checked yet";
     if (lastCheck) strftime(b, sizeof b, "Last checked %-d %B, %H:%M", localtime(&lastCheck));
-    if (updating) {
-      Rect p{r.x + 78, r.y + 56, r.w - 100, 6};
-      c.fill(p, Color{t.ink.r, t.ink.g, t.ink.b, 0.12}, 3);
-      c.fill({p.x, p.y, std::max(6.0, p.w * updateDone / 100), 6}, t.accent, 3);
+    if (active) {
+      updateShown = updateShown > updateDone ? updateDone : approach(updateShown, updateDone, 0.06);
+      if (std::abs(updateShown - updateDone) > 0.05) animate();
+      c.text(waitingForUpdate ? "Installing starts right after it." : updateDetail, {r.x + 78, r.y + 46, r.w - 100, 24}, t.dim, {12.5});
+      Rect p{r.x + 78, r.y + 86, r.w - 78 - 74, 8};
+      c.fill(p, Color{t.ink.r, t.ink.g, t.ink.b, 0.12}, 4);
+      if (updating) c.fill({p.x, p.y, std::max(8.0, p.w * updateShown / 100), 8}, t.accent, 4);
+      if (updating) c.text(std::to_string(int(updateShown + 0.5)) + "%", {r.x + r.w - 70, r.y + 78, 54, 24}, t.ink, {13, true, false, false, 1});
     } else {
       c.text(!note.empty() ? note : needsDesktop && !n && !needsRestart ? "Restart it to see the changes. Your programs stay open." : b, {r.x + 78, r.y + 46, r.w - (n ? 218 : 240), 24}, noteBad ? t.warn : t.dim, {12.5});
       if (n) button(c, {r.x + r.w - 130, r.y + 29, 114, 34}, "Install All", [this] { install(); }, Primary, !checking);
@@ -385,14 +461,21 @@ class Settings : public View {
       }, Primary);
       else button(c, {r.x + r.w - 130, r.y + 29, 114, 34}, "Check Now", [this] { check(); }, Plain, !checking && !counting);
     }
-    double y = r.y + 110;
+    double y = r.y + top + 14;
+    if (active || logSeen) {
+      if (!active) readLog();
+      if (showLog) button(c, {r.x + 138, y, 76, 30}, "Copy", [this] { string s; for (auto& l : logLines) s += l + "\n"; app.copy(s); });
+      button(c, {r.x, y, 130, 30}, showLog ? "Hide Details" : "Show Details", [this] { showLog = !showLog; logStuck = true; logScroll = 1e9; redraw(); });
+      y += 42;
+      if (showLog) { updateLog(c, {r.x, y, r.w, r.y + r.h - y}); return; }
+    }
     card(c, {r.x, y, r.w, 62});
     c.text("Install security updates automatically", {r.x + 16, y + 9, r.w - 90, 22}, t.ink);
     c.text("Once a day, in the background. Firefox and the desktop are included.", {r.x + 16, y + 31, r.w - 90, 20}, t.dim, {12});
     toggle(c, {r.x + r.w - 58, y, 42, 62}, autoOn, [this] { bool on = !autoOn; admin({"auto", on ? "on" : "off"}, on ? "Turn on automatic updates" : "Turn off automatic updates", [this](string, int) { readUpdates(); }); });
     y += 80;
     if (n) {
-      y = heading(c, r.x, y, "Ready to install");
+      y = heading(c, r.x, y, active ? "Being installed" : "Ready to install");
       Rect l{r.x, y, r.w, r.y + r.h - y};
       card(c, l);
       l = l.inset(4);
@@ -406,96 +489,6 @@ class Settings : public View {
   }
   bool firewall = false;
 
-  void readModes() {
-    app.exec({"xrandr"}, [this](string o, int st) {
-      outputs.clear();
-      if (st) { redraw(); return; }
-      bool on = false;
-      for (auto& l : split(o, '\n')) {
-        if (l.empty() || l[0] == '\t') continue;
-        if (l[0] != ' ') {
-          on = l.find(" connected") != string::npos;
-          if (on) outputs.push_back({l.substr(0, l.find(' ')), {}});
-        } else if (on) {
-          string m = trim(l);
-          m = sizeOf(m.substr(0, m.find(' ')));
-          if (m.find('x') == string::npos) continue;
-          if (l.find('+') != string::npos && outputs.back().wants.empty()) outputs.back().wants = m;
-          auto& v = outputs.back().modes;
-          if (v.empty() || v.back().size != m) v.push_back({outputs.back().name, m, l.find('*') != string::npos});
-        }
-      }
-      redraw();
-    });
-  }
-  void setMode(const string& out, const string& mode) {
-    revertMode = "";
-    for (auto& o : outputs) if (o.name == out) for (auto& m : o.modes) if (m.current) revertMode = m.size;
-    if (revertMode == mode) return;
-    revertOutput = out;
-    int w = 0, h = 0;
-    if (sscanf(mode.c_str(), "%dx%d", &w, &h) != 2) return;
-    vector<string> cmd{"sh", "-c", sizeCommand(out, w, h)};
-    config::set("trial", out + ":" + mode + "@" + std::to_string(time(nullptr) + 30));  // so nothing takes it back meanwhile
-    app.exec(cmd, [this, out, mode](string o, int st) {
-      readModes();
-      if (st) { config::set("trial", ""); dialog.ask(this, "This resolution does not work", trim(o), {{"OK", nullptr, Primary}}); return; }
-      countdown = 15;  // a mode the screen cannot show must undo itself
-      askKeep(out, mode);
-      countTimer = app.timer(1000, [this, out, mode] {
-        if (--countdown <= 0) { dialog.open = false; revert(); } else if (dialog.open) askKeep(out, mode);
-        else revert();
-        redraw();
-      }, true);
-    });
-  }
-  static string pretty(const string& size) { size_t x = size.find('x'); return x == string::npos ? size : size.substr(0, x) + " × " + size.substr(x + 1); }
-  void otherSize(const string& out, const string& now) {
-    size_t x = now.find('x');
-    dialog.promptPair(this, "Width and height in pixels", now.substr(0, x), x == string::npos ? "" : now.substr(x + 1), "Use This Size", [this, out](string a, string b) {
-      int w = atoi(trim(a).substr(0, 6).c_str()), h = atoi(trim(b).substr(0, 6).c_str());
-      if (w >= 640 && h >= 480 && w <= 8192 && h <= 8192) setMode(out, std::to_string(w) + "x" + std::to_string(h));
-      else dialog.ask(this, "That is not a size", "The smallest is 640 × 480, the largest 8192 × 8192.", {{"OK", nullptr, Primary}});
-    });
-  }
-  void automatic(const string& out) {
-    config::set("resolution", "");
-    app.exec({"xrandr", "--output", out, "--preferred"}, [this](string, int) { readModes(); });
-  }
-  vector<MenuItem> sizes(const Output& o, bool fixed) {
-    string out = o.name, now;
-    vector<std::pair<int, int>> v;
-    int pw = 0, ph = 0;
-    double shape = sscanf(o.wants.c_str(), "%dx%d", &pw, &ph) == 2 && ph > 0 ? double(pw) / ph : 0;
-    for (auto& m : o.modes) {
-      int w, h;
-      if (m.current) now = m.size;
-      if (sscanf(m.size.c_str(), "%dx%d", &w, &h) != 2) continue;
-      bool fits = w >= 1280 && (w * 20 >= h * 31 || std::abs(double(w) / h - shape) < 0.03);  // wide ones, and those shaped like the screen; the rest is under Other Size
-      if ((fits || m.current) && std::find(v.begin(), v.end(), std::make_pair(w, h)) == v.end()) v.push_back({w, h});
-    }
-    std::sort(v.begin(), v.end(), [](auto a, auto b) { return (long)a.first * a.second > (long)b.first * b.second; });
-    vector<MenuItem> items{{"Automatic" + (o.wants.empty() ? "" : " (" + pretty(o.wants) + ")"), [this, out] { automatic(out); }, true, !fixed}, {"", nullptr}};
-    for (auto [w, h] : v) {
-      string size = std::to_string(w) + "x" + std::to_string(h);
-      items.push_back({pretty(size), [this, out, size] { setMode(out, size); }, true, fixed && size == now});
-    }
-    items.push_back({"", nullptr});
-    items.push_back({"Other Size…", [this, out, now] { otherSize(out, now); }});
-    return items;
-  }
-  void askKeep(const string& out, const string& mode) {
-    dialog.ask(this, "Keep this resolution?", "It changes back in " + std::to_string(countdown) + " seconds.",
-               {{"Change Back", [this] { revert(); }}, {"Keep " + mode, [this, out, mode] { app.cancel(countTimer); config::set("resolution", out + ":" + mode); config::set("trial", "");
-                  if (app.wantedScale() != app.scale) { launch({"perch-settings", "display"}); app.quit(); }  // a window keeps the scale it was opened with
-                }, Primary}});
-  }
-  void revert() {
-    app.cancel(countTimer);
-    config::set("trial", "");
-    int w, h;
-    if (sscanf(revertMode.c_str(), "%dx%d", &w, &h) == 2) app.exec({"sh", "-c", sizeCommand(revertOutput, w, h)}, [this](string, int) { readModes(); });
-  }
   cairo_surface_t* thumb(const string& n) {
     auto& s = thumbs[n];
     if (!s) {
@@ -506,48 +499,43 @@ class Settings : public View {
     }
     return s;
   }
-  void checkPassword() {
-    app.exec({"passwd", "-S"}, [this](string o, int st) { auto f = split(o, ' '); hasPass = !st && f.size() > 1 && f[1] == "P"; redraw(); });
+  // The passphrase that opens the disk at the start
+  bool encrypted = false;
+  static bool readCrypt() {
+    for (auto& l : split(readFile("/etc/crypttab"), '\n')) if (!trim(l).empty() && trim(l)[0] != '#') return true;
+    return false;
   }
-  // passwd does the work, and with it the system's own rules. The words travel over a pipe, never on a command line.
-  void changePassword() {
+  void changePhrase() {
     if (changing) return;
-    auto bad = [this](const string& s) { note = s; noteBad = true; redraw(); };
-    if (hasPass && oldPass.text.empty()) return bad("Enter your current password");
-    if (newPass.text.size() < 6) return bad("Use at least 6 characters");
-    if (newPass.text != again.text) return bad("The two new passwords are different");
+    if (oldPhrase.text.empty()) return say("Enter the present passphrase", true);
+    if (newPhrase.text.size() < 8) return say("Use at least 8 characters", true);
+    if (newPhrase.text != again.text) return say("The two new passphrases are different", true);
     changing = true;
     note = "";
-    string in = (hasPass ? oldPass.text + "\n" : "") + newPass.text + "\n" + again.text + "\n";
-    app.exec({"env", "LC_ALL=C", "passwd"}, [this, bad](string o, int st) {
+    admin({"disk-key"}, "Change the passphrase of the disk", [this](string o, int st) {
       changing = false;
-      if (!st) {
-        for (auto f : {&oldPass, &newPass, &again}) f->set("");
-        focusField(nullptr);
-        note = "Your password is changed"; noteBad = false;
-        checkPassword();
-        return;
-      }
-      string l = lower(o);
-      bad(l.find("authentication") != string::npos ? "The current password is not right" : l.find("unchanged") != string::npos || l.find("same") != string::npos ? "The new password is the same as the old one"
-          : l.find("simple") != string::npos || l.find("similar") != string::npos || l.find("palindrome") != string::npos ? "That password is too easy to guess" : "The password was not changed");
-    }, in);
-    redraw();
+      if (st) { auto v = split(trim(o), '\n'); return say(v.back().find("askpass") != string::npos || v.back().find("password") != string::npos ? "" : v.back().empty() ? "The passphrase was not changed" : v.back(), true); }
+      phrase = false;
+      focusField(nullptr);
+      say("The passphrase is changed");
+    }, oldPhrase.text + "\n" + newPhrase.text + "\n");
   }
   vector<AppMenu> menus() override {
     AppMenu v{"View", {}};
-    static const char* names[] = {"Appearance", "Display", "Sound", "Network", "Bluetooth", "Mouse & Trackpad", "Keyboard", "Printers", "Security", "Software Update", "Date and Time", "About"};
-    for (int i = 0; i < Count; i++) v.items.push_back({names[i], [this, i] { page = Page(i); opened(); }, true, i == page});
-    if (dialog.open || network.sheet()) return {};
+    for (int i = 0; i < Count; i++) v.items.push_back({tabs[i].name, [this, i] { page = Page(i); opened(); }, true, i == page});
+    if (dialog.open || chooser.open || network.sheet()) return {};
     return {{"File", {{"Close Window", [] { app.quit(); }, true, false, "Ctrl W"}}}, v};
   }
   bool key(const Key& k) override {
     if (dialog.key(this, k)) return true;
+    if (chooser.open) return chooser.key(this, k);
     if (page == Network && network.key(k)) return true;
     if (k.ctrl && k.sym == XK_w) app.quit();
-    if (page == Security && k.sym == XK_Tab) focusField(focus == &oldPass ? &newPass : focus == &newPass ? &again : hasPass ? &oldPass : &newPass);
+    if (page == Users && users.key(k)) return true;
+    if (page == Security && phrase && k.sym == XK_Tab) focusField(focus == &oldPhrase ? &newPhrase : focus == &newPhrase ? &again : &oldPhrase);
     return true;
   }
+  void mouse(const Mouse& m) override { if (page == Displays) display.mouse(m); }
   // A group of rows on a rounded card
   void card(Canvas& c, Rect r) { const Theme& t = theme(); c.fill(r, t.dark ? t.raised : t.surface, 14); c.stroke(r, t.hair, 14); }
   void rowLine(Canvas& c, Rect r) { c.fill({r.x + 16, r.y + r.h - 1, r.w - 32, 1}, theme().hair); }
@@ -555,42 +543,117 @@ class Settings : public View {
 
   double heading(Canvas& c, double x, double y, const string& s) { c.text(s, {x + 4, y, 460, 24}, theme().ink, {13, true}); return y + 30; }
 
-  void appearance(Canvas& c, Rect r) {
+  // ---- wallpaper
+
+  Chooser chooser;
+  void ownWallpaper() {
+    chooser.start(this, false, home() + "/Pictures", "", [this](string path) { if (!useAsWallpaper(path)) dialog.ask(this, "This picture cannot be used", "The file is damaged, or not a picture.", {{"OK", nullptr, Primary}}); else thumbs.erase(config::get("wallpaper")); redraw(); });
+  }
+  void picture(Canvas& c, Rect b, const string& n, double q) {
+    cairo_save(c.cr);
+    cairo_new_sub_path(c.cr);
+    cairo_arc(c.cr, b.x + b.w - q, b.y + q, q, -M_PI / 2, 0); cairo_arc(c.cr, b.x + b.w - q, b.y + b.h - q, q, 0, M_PI / 2);
+    cairo_arc(c.cr, b.x + q, b.y + b.h - q, q, M_PI / 2, M_PI); cairo_arc(c.cr, b.x + q, b.y + q, q, M_PI, 1.5 * M_PI);
+    cairo_clip(c.cr);
+    double k = std::max(b.w / 320, b.h / 200);
+    cairo_translate(c.cr, b.x + (b.w - 320 * k) / 2, b.y + (b.h - 200 * k) / 2);
+    cairo_scale(c.cr, k, k);
+    cairo_set_source_surface(c.cr, thumb(n), 0, 0);
+    cairo_paint(c.cr);
+    cairo_restore(c.cr);
+  }
+  void wallpaper(Canvas& c, Rect r) {
     const Theme& t = theme();
-    double y = heading(c, r.x, r.y, "Wallpaper");
     string now = config::get("wallpaper", "tide");
     vector<string> names = wallpaperNames();
-    if (now[0] == '/') names.push_back(now);
-    int per = 6, i = 0;
-    const double gap = 11;
-    double tw = (r.w - gap * (per - 1)) / per, th = tw * 0.60, x = r.x;
-    for (auto& n : names) {
-      Rect b{x, y, tw, th};
-      cairo_save(c.cr);
-      cairo_new_sub_path(c.cr);
-      double q = 12;
-      cairo_arc(c.cr, b.x + b.w - q, b.y + q, q, -M_PI / 2, 0); cairo_arc(c.cr, b.x + b.w - q, b.y + b.h - q, q, 0, M_PI / 2);
-      cairo_arc(c.cr, b.x + q, b.y + b.h - q, q, M_PI / 2, M_PI); cairo_arc(c.cr, b.x + q, b.y + q, q, M_PI, 1.5 * M_PI);
-      cairo_clip(c.cr);
-      double k = std::max(b.w / 320, b.h / 200);
-      cairo_translate(c.cr, b.x + (b.w - 320 * k) / 2, b.y + (b.h - 200 * k) / 2);
-      cairo_scale(c.cr, k, k);
-      cairo_set_source_surface(c.cr, thumb(n), 0, 0);
-      cairo_paint(c.cr);
-      cairo_restore(c.cr);
-      if (n == now) c.stroke(b.inset(-3.5), t.accent, 15.5, 2.5); else c.stroke(b, t.hair, 12);
+    if (now[0] == '/') names.insert(names.begin(), now);
+    double y = heading(c, r.x, r.y, "Pictures");
+    button(c, {r.x + r.w - 150, r.y - 4, 150, 30}, "Choose Picture…", [this] { ownWallpaper(); });
+    Rect list{r.x, y, r.w, r.y + r.h - y};
+    c.clip(list);
+    const int per = 3;
+    const double gap = 16, W = r.w - 14, tw = (W - 8 - gap * (per - 1)) / per, th = tw * 0.60;
+    double rows = std::ceil(double(names.size()) / per);
+    for (size_t i = 0; i < names.size(); i++) {
+      auto& n = names[i];
+      Rect b{r.x + 4 + double(i % per) * (tw + gap), y + 4 + double(i / per) * (th + gap) - scroll, tw, th};
+      if (b.y > list.y + list.h || b.y + th < list.y) continue;
+      picture(c, b, n, 12);
+      if (n == now) c.stroke(b.inset(-3), t.accent, 15, 2.5); else c.stroke(b, hovering(b) ? t.dim : t.hair, 12);
       zone(c, b, [n](const Mouse&) { config::set("wallpaper", n); });
-      if (++i % per == 0) { x = r.x; y += th + gap; } else x += tw + gap;
     }
-    if (i % per) y += th + gap;
-    c.text("Right-click a picture in Files to use your own.", {r.x + 4, y - 6, r.w, 22}, t.dim, {12});
-    y += 26;
+    c.unclip();
+    scrollbar(c, list, scroll, rows * (th + gap) + 8);
+  }
+
+  // ---- power
+
+  Power power = Power::read();
+  bool hasLid = !Power::lidFile().empty();
+  void powerPage(Canvas& c, Rect r) {
+    const Theme& t = theme();
+    const double R = 50;
+    c.clip(r);
+    double y = r.y - scroll, W = r.w - 12;
+    if (power.battery()) {
+      y = heading(c, r.x, y, "Battery");
+      card(c, {r.x, y, W, power.health > 0 ? 96.0 : 76.0});
+      c.text(power.state(), {r.x + 16, y + 10, W - 110, 24}, t.ink, {13.5, true});
+      c.text(std::to_string(power.percent) + "%", {r.x + W - 96, y + 10, 80, 24}, t.ink, {13.5, true, false, false, 1});
+      Rect bar{r.x + 16, y + 42, W - 32, 14};
+      c.fill(bar, Color{t.ink.r, t.ink.g, t.ink.b, 0.10}, 7);
+      c.fill({bar.x, bar.y, std::max(14.0, bar.w * power.percent / 100), 14}, power.percent <= 10 && !power.plugged ? rgb(0xE0483E) : rgb(0x2FB457), 7);
+      if (power.health > 0) c.text("It holds " + std::to_string(power.health) + "% of what it held when it was new.", {r.x + 16, y + 64, W - 32, 22}, t.dim, {12});
+      y += power.health > 0 ? 114 : 94;
+    }
+    using Choice = vector<std::pair<string, string>>;
+    auto part = [&](bool plugged) {
+      bool sleep = Power::canSleep();
+      y = heading(c, r.x, y, !power.battery() ? "When nobody uses it" : plugged ? "Plugged in" : "On battery");
+      card(c, {r.x, y, W, R * (1 + sleep)});
+      auto line = [&](const char* label, const char* key, int now, Choice v) {
+        c.text(label, {r.x + 16, y, 200, R}, t.ink);
+        string is = std::to_string(now);
+        bool there = false;
+        for (auto& o : v) there |= o.first == is;
+        if (!there) v[0] = {is, is + " min"};
+        drawChoice(this, c, {r.x + W - 16 - 330, y + 9, 330, 32}, v, is, [key](string s) { config::set(key, s); });
+      };
+      line("Turn the screen off after", plugged ? "screenoff" : "screenoffbattery", Power::screenOff(plugged), {{"5", "5 min"}, {"10", "10 min"}, {"15", "15 min"}, {"30", "30 min"}, {"0", "Never"}});
+      if (sleep) {
+        rowLine(c, {r.x, y, W, R});
+        y += R;
+        line("Sleep after", plugged ? "sleepafter" : "sleepbattery", Power::sleepAfter(plugged), {{"15", "15 min"}, {"30", "30 min"}, {"60", "1 hour"}, {"120", "2 hours"}, {"0", "Never"}});
+      }
+      y += R + 16;
+    };
+    if (power.battery()) part(false);
+    part(true);
+    y = heading(c, r.x, y, hasLid ? "Lid and power button" : "Power button");
+    card(c, {r.x, y, W, R * (1 + hasLid)});
+    auto act = [&](const char* label, const char* key, const string& usual, Choice v) {
+      if (!Power::canSleep()) v.erase(v.begin());
+      c.text(label, {r.x + 16, y, 250, R}, t.ink);
+      drawChoice(this, c, {r.x + W - 16 - 290, y + 9, 290, 32}, v, config::get(key, usual), [key](string s) { config::set(key, s); });
+    };
+    if (hasLid) { act("Closing the lid", "lid", "sleep", {{"sleep", "Sleep"}, {"lock", "Lock"}, {"none", "Nothing"}}); rowLine(c, {r.x, y, W, R}); y += R; }
+    act("The power button", "powerkey", "off", {{"sleep", "Sleep"}, {"lock", "Lock"}, {"off", "Shut Down"}, {"none", "Nothing"}});
+    y += R + 4;
+    c.text(Power::canSleep() ? "Screensaver and lock are under Security." : "This computer, or virtual machine, cannot sleep. Screensaver and lock are under Security.", {r.x + 4, y, W, 24}, t.dim, {12});
+    y += 34;
+    c.unclip();
+    scrollbar(c, r, scroll, y + scroll - r.y);
+  }
+
+  void appearance(Canvas& c, Rect r) {
+    const Theme& t = theme();
+    double y = r.y;
     const double R = 46;
     Rect b{r.x, y, r.w, R * 5};
     card(c, b);
     auto label = [&](const char* s) { c.text(s, {b.x + 16, y, 200, R}, t.ink); };
     auto line = [&] { rowLine(c, {b.x, y, b.w, R}); y += R; };
-    double rx = b.x + b.w - 16;
+    double rx = b.x + b.w - 16, x;
     label("Appearance");
     drawChoice(this, c, {rx - 170, y + 8, 170, 30}, {{"light", "Light"}, {"dark", "Dark"}}, t.dark ? "dark" : "light", [](string v) { config::set("mode", v); });
     line();
@@ -619,49 +682,70 @@ class Settings : public View {
     bool mag = config::get("magnify", "on") != "off";
     toggle(c, {rx - 42, y, 42, R}, mag, [mag] { config::set("magnify", mag ? "off" : "on"); });
   }
-  void displays(Canvas& c, Rect r) {
+  // ---- sound
+
+  void readDevices() {
+    readSound([this](Sound s) { if (!captured) sound = s; redraw(); });
+    devices.read([this] { if (page == SoundPage && !devices.inputs.empty() && !devices.muted) meter.start(); else meter.stop(); });
+  }
+  double places(Canvas& c, Rect r, const vector<SoundDevices::Place>& v, bool in) {
     const Theme& t = theme();
     double y = r.y;
-    if (outputs.empty()) { c.text("No display information available", {r.x + 4, y, r.w, 30}, t.dim); return; }
-    for (auto& o : outputs) {
-      if (outputs.size() > 1) y = heading(c, r.x, y, o.name);
-      card(c, {r.x, y, r.w, 54});
-      c.text("Resolution", {r.x + 16, y, 200, 54}, t.ink);
-      bool fixed = config::get("resolution").rfind(o.name + ":", 0) == 0;
-      string now;
-      for (auto& m : o.modes) if (m.current) now = m.size;
-      Rect b{r.x + r.w - 256, y + 11, 240, 32};
-      c.fill(b, Color{t.ink.r, t.ink.g, t.ink.b, 0.07}, 9);
-      c.text(fixed ? pretty(now) : "Automatic (" + pretty(now) + ")", {b.x + 14, b.y, b.w - 44, b.h}, t.ink);
-      double cx = b.x + b.w - 18, cy = b.y + b.h / 2;
-      for (double s : {-1.0, 1.0}) { c.line(cx - 4, cy + s * 3, cx, cy + s * 7, t.dim, 1.6); c.line(cx, cy + s * 7, cx + 4, cy + s * 3, t.dim, 1.6); }
-      zone(c, b, [this, b, o, fixed](const Mouse& m) { app.menu(m.rootX - app.px(m.x - b.x), m.rootY - app.px(m.y - b.y - b.h - 4), sizes(o, fixed)); });
-      y += 60;
-      if (ScreenFit::isVirtual(o.name)) { c.text("Automatic follows the size of the virtual machine's window.", {r.x + 4, y, r.w - 8, 20}, t.dim, {12.5}); y += 26; }
-      y += 10;
+    for (size_t i = 0; i < v.size(); i++, y += 48) {
+      auto& p = v[i];
+      if (i) c.fill({r.x + 56, y, r.w - 72, 1}, t.hair);
+      c.icon(p.icon, {r.x + 18, y + 13, 22, 22}, p.current ? t.accent : t.dim);
+      bool two = !p.detail.empty() && p.detail != p.label;
+      c.text(p.label, {r.x + 56, y + (two ? 6 : 0), r.w - 110, two ? 20.0 : 48.0}, t.ink, {13, p.current});
+      if (two) c.text(p.detail, {r.x + 56, y + 25, r.w - 110, 17}, t.dim, {11.5});
+      if (p.current) c.icon("check", {r.x + r.w - 38, y + 14, 20, 20}, t.accent);
+      zone(c, {r.x, y, r.w, 48}, [this, p, in](const Mouse&) { if (!p.current) { if (in) meter.stop(); devices.use(p, in); readDevices(); } });
     }
-    y = heading(c, r.x, y, "Size of text and windows");
-    string s = config::get("scale", "auto");
-    drawChoice(this, c, {r.x, y, r.w, 34}, {{"auto", "Automatic"}, {"1", "100%"}, {"1.25", "125%"}, {"1.5", "150%"}, {"2", "200%"}}, s, [this, s](string id) {
-      if (s == id) return;
-      dialog.ask(this, "Restart the desktop?", "Your programs stay open. Windows that are already open keep their size until you reopen them.", {{"Cancel", nullptr}, {"Restart Desktop", [id] {
-        config::set("scale", id);
-        launch({"perch-session", "--restart"});
-      }, Primary}});
-    });
+    return y;
   }
   void soundPage(Canvas& c, Rect r) {
     const Theme& t = theme();
-    double y = heading(c, r.x, r.y, "Output volume");
-    if (!sound.ok) { c.text("No sound device was found.", {r.x + 4, y, r.w, 30}, t.dim); return; }
-    card(c, {r.x, y, r.w, 54});
-    y += 10;
-    iconButton(c, {r.x + 10, y, 34, 34}, sound.muted ? "mute" : "volume", [this] { sound.muted = !sound.muted; applySound(sound.volume, sound.muted); });
-    slider(c, {r.x + 48, y, r.w - 124, 34}, sound.muted ? 0 : sound.volume, [this](double v) {
-      sound.volume = v; sound.muted = false;
-      applySound(v, false);
-    });
-    c.text(sound.muted ? "Muted" : std::to_string(int(std::round(sound.volume * 100))) + "%", {r.x + r.w - 76, y, 60, 34}, t.ink, {13, true, false, false, 1});
+    c.clip(r);
+    double y = r.y - scroll, W = r.w - 12;
+    auto level = [&](double v, bool off, const char* on, const char* none, std::function<void(double, bool)> set) {
+      iconButton(c, {r.x + 10, y + 10, 34, 34}, off ? none : on, [set, v, off] { set(v, !off); });
+      slider(c, {r.x + 48, y + 10, W - 124, 34}, off ? 0 : v, [set](double k) { set(k, false); });
+      c.text(off ? "Muted" : std::to_string(int(std::round(v * 100))) + "%", {r.x + W - 76, y + 10, 60, 34}, t.ink, {13, true, false, false, 1});
+      y += 54;
+    };
+    y = heading(c, r.x, y, "Output");
+    if (!sound.ok) { c.text("No sound device was found.", {r.x + 4, y, W, 30}, t.dim); y += 44; }
+    else {
+      double n = double(devices.outputs.size());
+      card(c, {r.x, y, W, 54 + n * 48});
+      level(sound.volume, sound.muted, "volume", "mute", [this](double v, bool off) { sound.volume = v; sound.muted = off; applySound(v, off); });
+      if (n) c.fill({r.x + 16, y, W - 32, 1}, t.hair);
+      y = places(c, {r.x, y, W, 0}, devices.outputs, false) + 18;
+    }
+    y = heading(c, r.x, y, "Input");
+    if (devices.inputs.empty()) { c.text("No microphone was found.", {r.x + 4, y, W, 30}, t.dim); y += 44; }
+    else {
+      card(c, {r.x, y, W, 54 + 34 + double(devices.inputs.size()) * 48});
+      level(devices.level, devices.muted, "microphone", "mute", [this](double v, bool off) { devices.setLevel(v, off); if (off) meter.stop(); });
+      c.text("Heard now", {r.x + 16, y - 6, 100, 30}, t.dim, {12});
+      double bw = (W - 140) / 24;
+      for (int i = 0; i < 24; i++) c.fill({r.x + 116 + i * bw, y + 4, bw - 3, 9}, i < meter.now * 24 - 0.5 ? i > 20 ? rgb(0xE0483E) : rgb(0x2FB457) : Color{t.ink.r, t.ink.g, t.ink.b, 0.10}, 3);
+      y += 34;
+      c.fill({r.x + 16, y, W - 32, 1}, t.hair);
+      y = places(c, {r.x, y, W, 0}, devices.inputs, true) + 18;
+    }
+    if (sound.ok && !devices.port.empty()) {
+      y = heading(c, r.x, y, "Sound and picture");
+      card(c, {r.x, y, W, 78});
+      c.text("If voices come later than the lips move, slide to the right", {r.x + 16, y + 6, W - 32, 28}, t.ink);
+      slider(c, {r.x + 12, y + 36, W - 100, 32}, std::clamp(devices.delay / 500, 0.0, 1.0), [this](double k) { devices.setDelay(std::round(k * 50) * 10); });
+      c.text(devices.delay < 1 ? "Off" : std::to_string(int(std::round(devices.delay))) + " ms", {r.x + W - 86, y + 36, 70, 32}, t.ink, {13, true, false, false, 1});
+      y += 82;
+      c.text("Videos wait this long for the sound of this output. A change counts from the next video on.", {r.x + 4, y, W, 24}, t.dim, {12});
+      y += 30;
+    }
+    c.unclip();
+    scrollbar(c, r, scroll, y + scroll - r.y);
   }
   void pointer(Canvas& c, Rect r) {
     const Theme& t = theme();
@@ -714,34 +798,33 @@ class Settings : public View {
     drawChoice(this, c, {r.x + r.w - 16 - 330, y + 10, 330, 32}, {{"2", "2 min"}, {"5", "5 min"}, {"10", "10 min"}, {"30", "30 min"}, {"0", "Never"}}, config::get("saverafter", "5"), [](string v) { config::set("saverafter", v); });
     rowLine(c, {r.x, y, r.w, 52});
     y += 52;
-    c.text("Lock after", {r.x + 16, y, 200, 52}, hasPass ? t.ink : t.dim);
+    c.text("Lock after", {r.x + 16, y, 200, 52}, users.hasPass ? t.ink : t.dim);
     drawChoice(this, c, {r.x + r.w - 16 - 330, y + 10, 330, 32}, {{"1", "1 min"}, {"5", "5 min"}, {"10", "10 min"}, {"30", "30 min"}, {"0", "Never"}}, config::get("lockafter", "10"), [](string v) { config::set("lockafter", v); });
     rowLine(c, {r.x, y, r.w, 52});
-    c.text(hasPass ? "It also locks when the computer sleeps." : "Set a password below to use the screen lock.", {r.x + 16, y + 52, r.w - 260, 52}, t.dim, {12.5});
+    c.text(users.hasPass ? "It also locks when the computer sleeps." : "Set a password under Users to use the screen lock.", {r.x + 16, y + 52, r.w - 260, 52}, t.dim, {12.5});
     button(c, {r.x + r.w - 224, y + 62, 100, 32}, "Preview", [] { launch({"perch-session", "--saver"}); });
-    button(c, {r.x + r.w - 116, y + 62, 100, 32}, "Lock Now", [] { launch({"perch-session", "--lock"}); }, Plain, hasPass);
-    y = heading(c, r.x, y + 128, hasPass ? "Change password" : "Set a password");
-    double fh = 34, rows = hasPass ? 3 : 2;
-    card(c, {r.x, y, r.w, rows * 44 + 66});
-    y += 14;
-    auto line = [&](const char* label, TextField& f) {
-      c.text(label, {r.x + 16, y, 190, fh}, t.ink);
-      field(c, {r.x + 210, y, r.w - 226, fh}, f);
-      y += 44;
-    };
-    if (hasPass) line("Current password", oldPass);
-    line("New password", newPass);
-    line("Repeat", again);
-    c.text(note, {r.x + 16, y, r.w - 180, fh}, noteBad ? t.warn : t.dim, {12.5});
-    button(c, {r.x + r.w - 146, y, 130, fh}, changing ? "Changing…" : hasPass ? "Change" : "Set Password", [this] { changePassword(); }, Primary, !changing && !newPass.text.empty());
-    y += 66 - 14 + 16;
+    button(c, {r.x + r.w - 116, y + 62, 100, 32}, "Lock Now", [] { launch({"perch-session", "--lock"}); }, Plain, users.hasPass);
+    y = heading(c, r.x, y + 128, "Protection");
     card(c, {r.x, y, r.w, 62});
     c.text("Firewall", {r.x + 16, y + 9, r.w - 90, 22}, t.ink);
     c.text("Keeps other computers on the network from connecting to this one.", {r.x + 16, y + 31, r.w - 90, 20}, t.dim, {12});
     toggle(c, {r.x + r.w - 58, y, 42, 62}, firewall, [this] { bool on = !firewall; admin({"firewall", on ? "on" : "off"}, on ? "Turn on the firewall" : "Turn off the firewall", [this](string, int) { firewall = readFile("/etc/ufw/ufw.conf").find("ENABLED=yes") != string::npos; }); });
-    y += 70;
-    if (live())
-      c.text("This is a live session: a password set here is forgotten at shutdown. Install Pipit to keep one.", {r.x + 4, y, r.w - 8, 44}, t.dim, {12.5, false, false, true});
+    y += 72;
+    double fh = 34;
+    card(c, {r.x, y, r.w, phrase ? 246.0 : 62.0});
+    c.text("Disk encryption", {r.x + 16, y + 9, r.w - 200, 22}, t.ink);
+    c.text(encrypted ? "On. The passphrase is asked at every start" : "Off. It is chosen while installing and cannot be added later.", {r.x + 16, y + 31, r.w - 200, 20}, t.dim, {12});
+    if (encrypted && !phrase) button(c, {r.x + r.w - 176, y + 15, 160, 32}, "Change Passphrase…", [this] { phrase = true; note = ""; for (auto f : {&oldPhrase, &newPhrase, &again}) f->set(""); focusField(&oldPhrase); });
+    y += 62;
+    if (phrase) {
+      auto line = [&](const char* label, TextField& f) { c.text(label, {r.x + 16, y, 190, fh}, t.ink); field(c, {r.x + 210, y, r.w - 226, fh}, f); y += 44; };
+      line("Present passphrase", oldPhrase);
+      line("New passphrase", newPhrase);
+      line("Repeat it", again);
+      button(c, {r.x + r.w - 126, y, 110, fh}, changing ? "Changing…" : "Change", [this] { changePhrase(); }, Primary, !changing && !newPhrase.text.empty());
+      button(c, {r.x + r.w - 214, y, 80, fh}, "Cancel", [this] { phrase = false; note = ""; focusField(nullptr); }, Plain, !changing);
+      c.text(note, {r.x + 16, y, r.w - 240, fh}, noteBad ? t.warn : t.dim, {12.5});
+    } else c.text(note, {r.x + 4, y + 4, r.w - 8, fh}, noteBad ? t.warn : t.dim, {12.5});
   }
   void clock(Canvas& c, Rect r) {
     const Theme& t = theme();
@@ -823,16 +906,13 @@ class Settings : public View {
     c.glass({0, 0, side, h}, 0, Glass::Sidebar);
     c.fill({side - 1, 0, 1, h}, t.hair);
     lights(c, BarH / 2);
-    struct Tab { const char *name, *icon; unsigned tint; };
-    static const Tab tabs[] = {{"Appearance", "paint", 0x7B4DE0}, {"Display", "display", 0x1668E3}, {"Sound", "volume", 0xD93A74}, {"Network", "wired", 0x1E9E57}, {"Bluetooth", "bluetooth", 0x1668E3}, {"Mouse & Trackpad", "mouse", 0x0B8F87}, {"Keyboard", "keyboard", 0x62626C},
-                               {"Printers", "printer", 0x0B8F87}, {"Security", "lock", 0x1E9E57}, {"Software Update", "refresh", 0x62626C}, {"Date and Time", "clock", 0xC96A06}, {"About", "info", 0x62626C}};
     for (int i = 0; i < Count; i++) {
-      Rect b{10, BarH + 6 + i * 38.0, side - 21, 36};
+      Rect b{10, BarH + 2 + i * 37.0, side - 21, 35};
       if (i == page) c.fill(b, Color{t.ink.r, t.ink.g, t.ink.b, t.dark ? 0.14 : 0.09}, 10); else if (hovering(b)) c.fill(b, Color{t.ink.r, t.ink.g, t.ink.b, 0.045}, 10);
-      Rect k{b.x + 8, b.y + 6, 24, 24};
+      Rect k{b.x + 8, b.y + 5.5, 24, 24};
       c.gradient(k, 7, mix(rgb(tabs[i].tint), rgb(0xFFFFFF), 0.2), rgb(tabs[i].tint));
       c.icon(tabs[i].icon, k.inset(4.5), rgb(0xFFFFFF));
-      c.text(tabs[i].name, {b.x + 41, b.y, b.w - 44, 36}, t.glassInk, {13, i == page});
+      c.text(tabs[i].name, {b.x + 41, b.y, b.w - 44, 35}, t.glassInk, {13, i == page});
       zone(c, b, [this, i](const Mouse&) { page = Page(i); opened(); });
     }
     pageIn = approach(pageIn, 1, 0.20);
@@ -841,8 +921,10 @@ class Settings : public View {
     c.text(tabs[page].name, {side + 26, 0, 300, BarH}, t.ink, {16, true});
     Rect r{side + 26, BarH + 10 + 10 * (1 - pageIn), w - side - 52, h - BarH - 28};
     switch (page) {
+      case Wallpapers: wallpaper(c, r); break;
+      case PowerPage: powerPage(c, r); break;
       case Appearance: appearance(c, r); break;
-      case Displays: displays(c, r); break;
+      case Displays: display.paint(c, r, scroll); break;
       case SoundPage: soundPage(c, r); break;
       case Network: network.paint(c, r); break;
       case Bluetooth: bluetooth(c, r); break;
@@ -850,12 +932,14 @@ class Settings : public View {
       case Keyboard: keyboard(c, r); break;
       case Printers: printers(c, r); break;
       case Updates: updates(c, r); break;
+      case Users: users.paint(c, r); break;
       case Security: security(c, r); break;
       case Clock: clock(c, r); break;
       default: about(c, r);
     }
     c.endFade(pageIn);
     network.over(c);
+    chooser.paint(this, c);
     dialog.paint(this, c);
   }
 };
