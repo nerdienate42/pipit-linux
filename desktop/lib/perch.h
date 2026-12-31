@@ -145,6 +145,7 @@ class View {
   int px = 0, py = 0, pw = 0, ph = 0;  // pixels
   double w = 0, h = 0;                 // logical units
   bool visible = false, dirty = true, focused = false;
+  bool grabs = true;                   // popups: holds the pointer while it is open
   TextField* focus = nullptr;
 
   virtual void paint(Canvas& c) = 0;
@@ -279,7 +280,7 @@ void launch(vector<string> argv, const string& cwd = "");
 void openPath(const string& path);  // with the application that suits the file
 
 struct DesktopApp {
-  string id, name, comment, icon, category;
+  string id, name, comment, icon, category, file;  // file: the entry itself
   vector<string> argv;  // field codes removed
   bool terminal = false;
   void start(const string& file = "") const;
@@ -287,6 +288,8 @@ struct DesktopApp {
 vector<DesktopApp> installedApps();
 void drawWindowLights(Canvas& c, double x, double cy, bool active, bool hover, bool canZoom);
 void drawAppIcon(Canvas& c, const string& icon, const string& name, Rect r);
+extern std::function<cairo_surface_t*(const string& path, int size)> loadVector;  // reads .svg icons, in programs that can
+void forgetIcons();  // after programs came or went
 
 // UTF-8 and small helpers
 size_t nextChar(const string& s, size_t i);
@@ -305,7 +308,7 @@ double approach(double now, double target, double rate);  // one animation step,
 extern double frameStep;  // how long the current step is, in units of 15 ms, so that speed does not depend on the frame rate
 bool liveSession();       // running from the USB stick or disc
 
-void chime(const string& sound);  // notify, error, alarm, volume or camera; nothing if the user turned them off
+void chime(const string& sound, bool always = false);  // notify, error, alarm, volume or camera. Not always: nothing if the user turned them off
 // Tells the user something through the notification centre. open: what a click opens, a file or "app:" and a command
 void notify(const string& title, const string& text, const string& icon, const string& open = "");
 

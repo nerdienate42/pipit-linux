@@ -302,7 +302,7 @@ void View::hide() {
   dragging = nullptr;
   mouseIn = false;
   Display* d = App::get().dpy;
-  if (kind == Popup) { XUngrabPointer(d, CurrentTime); XUngrabKeyboard(d, CurrentTime); }
+  if (kind == Popup && grabs) { XUngrabPointer(d, CurrentTime); XUngrabKeyboard(d, CurrentTime); }
   XUnmapWindow(d, xid);
   picture.reset();
 }

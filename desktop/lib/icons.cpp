@@ -121,6 +121,18 @@ static const LineIcon lineIcons[] = {
   {"headphones", "M4.5 15.5 V12.5 C4.5 8 7.8 4.8 12 4.8 C16.2 4.8 19.5 8 19.5 12.5 V15.5 M4.5 14 H7.5 V19.5 H6 C5.2 19.5 4.5 18.8 4.5 18 Z M19.5 14 H16.5 V19.5 H18 C18.8 19.5 19.5 18.8 19.5 18 Z", ""},
   {"mouse", "M12 3.5 C15.5 3.5 17.5 5.8 17.5 9 V15 C17.5 18.2 15.5 20.5 12 20.5 C8.5 20.5 6.5 18.2 6.5 15 V9 C6.5 5.8 8.5 3.5 12 3.5 Z M12 7 V10", ""},
   {"phone", "M7.5 3 H16.5 V21 H7.5 Z M11 18 H13", ""},
+  {"bell", "M12 3.6 C8.6 3.6 6.6 6 6.6 9.2 C6.6 13.6 4.8 15 4.8 16.8 H19.2 C19.2 15 17.4 13.6 17.4 9.2 C17.4 6 15.4 3.6 12 3.6 Z M10 19.8 C10.6 21.2 13.4 21.2 14 19.8", ""},
+  {"belloff", "M8.2 5.4 C9.2 4.2 10.5 3.6 12 3.6 C15.4 3.6 17.4 6 17.4 9.2 C17.4 10.9 17.7 12.2 18 13.2 M6.7 8.6 C6.6 13.6 4.8 15 4.8 16.8 H16 M10 19.8 C10.6 21.2 13.4 21.2 14 19.8 M4 3.5 L20.5 20.5", ""},
+  {"calendar", "M4 6 H20 V20 H4 Z M4 10.5 H20 M8.5 3.5 V8 M15.5 3.5 V8", "O 8.5 14.5 1.1 O 12.2 14.5 1.1 O 15.9 14.5 1.1"},
+  {"alarm", "O 12 13 7.2 M12 9 V13 L14.6 14.8 M4 6.6 L7.2 3.8 M20 6.6 L16.8 3.8", ""},
+  {"stopwatch", "O 12 13.6 7 M12 10 V13.6 M10 3.6 H14 M12 3.6 V6.6 M17.4 6.8 L18.8 5.4", ""},
+  {"hourglass", "M7 3.8 H17 M7 20.2 H17 M8 3.8 V7.4 C8 9.6 11 10.6 11 12 C11 13.4 8 14.4 8 16.6 V20.2 M16 3.8 V7.4 C16 9.6 13 10.6 13 12 C13 13.4 16 14.4 16 16.6 V20.2", ""},
+  {"globe", "O 12 12 8.5 M3.5 12 H20.5 M12 3.5 C7.5 8 7.5 16 12 20.5 C16.5 16 16.5 8 12 3.5", ""},
+  {"server", "M4 4.5 H20 V10.5 H4 Z M4 13.5 H20 V19.5 H4 Z M12 7.5 H16.5 M12 16.5 H16.5", "O 7.5 7.5 1.1 O 7.5 16.5 1.1"},
+  {"bag", "M5.5 8 H18.5 L19.5 20 H4.5 Z M8.5 10.5 V7 C8.5 5 10 3.6 12 3.6 C14 3.6 15.5 5 15.5 7 V10.5", ""},
+  {"star", "M12 3.8 L14.5 9.2 L20.4 9.9 L16 13.9 L17.2 19.8 L12 16.8 L6.8 19.8 L8 13.9 L3.6 9.9 L9.5 9.2 Z", ""},
+  {"game", "M7.5 7.5 H16.5 C19.5 7.5 21 10 21.3 15.5 C21.4 18 18.8 18.6 17.4 16.6 L16 14.6 H8 L6.6 16.6 C5.2 18.6 2.6 18 2.7 15.5 C3 10 4.5 7.5 7.5 7.5 Z M8 9.6 V12.4 M6.6 11 H9.4", "O 15.2 10.2 1 O 17 12 1"},
+  {"book", "M12 6 C10 4.6 7 4.2 3.8 4.6 V18.4 C7 18 10 18.4 12 19.8 C14 18.4 17 18 20.2 18.4 V4.6 C17 4.2 14 4.6 12 6 Z M12 6 V19.8", ""},
   {"pulse", "M2.5 13 H7 L10 5.5 L14 19 L16.7 11.5 H21.5", ""},
 };
 
@@ -245,6 +257,30 @@ static bool appArt(Canvas& c, const string& n) {
     tile(c, rgb(0x5CC8FF), rgb(0x2457E6));
     c.stroke({5.6, 5.6, 12.8, 12.8}, rgb(0xFFFFFF), 6.4, 1.2);
     penLine(c, "M5.8 12 H18.2 M12 5.8 C8.4 9 8.4 15 12 18.2 C15.6 15 15.6 9 12 5.8 M7 8.6 H17 M7 15.4 H17", rgb(0xFFFFFF, 0.9), 0.9);
+  } else if (n == "perch-clock") {
+    tile(c, rgb(0x3A3C48), rgb(0x15161D), true);
+    c.fill({4.4, 4.4, 15.2, 15.2}, night ? rgb(0xDDE0EA) : rgb(0xFFFFFF), 7.6);
+    for (int i = 0; i < 12; i++) { double a = i * M_PI / 6, q = i % 3 ? 6.4 : 6.0; c.line(12 + q * std::sin(a), 12 - q * std::cos(a), 12 + 6.8 * std::sin(a), 12 - 6.8 * std::cos(a), rgb(0x3A3C48, i % 3 ? 0.55 : 1), 0.5); }
+    penLine(c, "M12 12 L9.2 9.2 M12 12 L15.6 9.6", rgb(0x1D1E26), 1.0);
+    penLine(c, "M11 13.4 L14.2 17", rgb(0xFF7A2E), 0.55);
+    c.fill({11.2, 11.2, 1.6, 1.6}, rgb(0xFF7A2E), 0.8);
+  } else if (n == "perch-calendar") {
+    tile(c, night ? rgb(0x4A4C5A) : rgb(0xFFFFFF), night ? rgb(0x22232D) : rgb(0xE8EAF1), true);
+    cairo_save(cr);
+    cairo_rectangle(cr, 0, 0, 24, 8.2); cairo_clip(cr);
+    c.gradient({1.4, 1.4, 21.2, 21.2}, 5.3, rgb(0xFF7468), rgb(0xD0243C));
+    cairo_restore(cr);
+    time_t now = time(nullptr);
+    tm t = *localtime(&now);
+    static const char* days[] = {"SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"};
+    c.text(days[t.tm_wday], {2, 2.6, 20, 5}, rgb(0xFFFFFF), {3.9, true, false, false, 0});
+    c.text(std::to_string(t.tm_mday), {2, 8.4, 20, 13}, night ? rgb(0xF0F1F6) : rgb(0x23242C), {11.5, true, false, false, 0});
+  } else if (n == "perch-store") {
+    tile(c, rgb(0x57D7A2), rgb(0x0C8C8C));
+    shape(c, "M6.6 9 H17.4 C17.9 9 18.3 9.4 18.3 9.9 L19 17.2 C19.1 18.2 18.5 18.8 17.6 18.8 H6.4 C5.5 18.8 4.9 18.2 5 17.2 L5.7 9.9 C5.7 9.4 6.1 9 6.6 9 Z", rgb(0xFFFFFF), rgb(0xDDF7EE), 9, 19);
+    penLine(c, "M9 11 V7.9 C9 6.2 10.3 5 12 5 C13.7 5 15 6.2 15 7.9 V11", rgb(0xFFFFFF), 1.2);
+    penLine(c, "M9 11 V9.4 M15 11 V9.4", rgb(0x0C8C8C, 0.55), 1.2);
+    c.icon("bird", {8.4, 11.2, 7.2, 7.2}, rgb(0x0C8C8C));
   } else if (n == "perch-install") {
     tile(c, rgb(0x9C7BFF), rgb(0x4B3BD8));
     penLine(c, "M12 5.6 V13.2 M8.8 10.2 L12 13.4 L15.2 10.2", rgb(0xFFFFFF), 1.6);
@@ -291,30 +327,54 @@ void Canvas::icon(const string& name, Rect r, Color ink) {
   cairo_restore(cr);
 }
 
+std::function<cairo_surface_t*(const string&, int)> loadVector;
+static std::map<string, cairo_surface_t*> appIcons;
+void forgetIcons() { for (auto& [n, s] : appIcons) if (s) cairo_surface_destroy(s); appIcons.clear(); }
 void drawAppIcon(Canvas& c, const string& icon, const string& name, Rect r) {
   if (icon.rfind("perch-", 0) == 0) return c.icon(icon, r, {});
-  static std::map<string, cairo_surface_t*> cache;
-  auto it = cache.find(icon);
-  if (it == cache.end()) {
+  auto it = appIcons.find(icon);
+  if (it == appIcons.end()) {
     cairo_surface_t* s = nullptr;
     vector<string> tries;
     if (!icon.empty() && icon[0] == '/') tries.push_back(icon);
     else if (!icon.empty()) {
-      for (const char* sz : {"128x128", "64x64", "48x48", "256x256", "32x32"})
-        for (const char* base : {"/usr/share/icons/hicolor/", "/usr/local/share/icons/hicolor/"})
-          tries.push_back(string(base) + sz + "/apps/" + icon + ".png");
-      tries.push_back("/usr/share/pixmaps/" + icon + ".png");
+      const char* bases[] = {"/usr/share/icons/hicolor/", "/usr/local/share/icons/hicolor/"};
+      for (const char* sz : {"128x128", "256x256"}) for (const char* base : bases) tries.push_back(string(base) + sz + "/apps/" + icon + ".png");
+      if (loadVector) for (const char* base : bases) tries.push_back(string(base) + "scalable/apps/" + icon + ".svg");
+      for (const char* sz : {"64x64", "512x512", "48x48", "32x32"}) for (const char* base : bases) tries.push_back(string(base) + sz + "/apps/" + icon + ".png");
+      for (const char* e : {".png", ".svg", ""}) tries.push_back("/usr/share/pixmaps/" + icon + e);
     }
+    const int want = App::get().px(80);
     for (auto& p : tries)
       if (!access(p.c_str(), R_OK)) {
-        s = cairo_image_surface_create_from_png(p.c_str());
-        if (cairo_surface_status(s) == CAIRO_STATUS_SUCCESS) break;
-        cairo_surface_destroy(s);
+        bool png = p.size() > 4 && p.substr(p.size() - 4) == ".png";
+        if (!png && !loadVector) continue;
+        s = png ? cairo_image_surface_create_from_png(p.c_str()) : loadVector(p, want);
+        if (s && cairo_surface_status(s) == CAIRO_STATUS_SUCCESS) break;
+        if (s) cairo_surface_destroy(s);
         s = nullptr;
       }
-    it = cache.emplace(icon, s).first;
+    if (s && cairo_image_surface_get_width(s) > want * 5 / 4) {  // made smaller well, once, and then quickly every time
+      cairo_surface_t* k = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, want, want);
+      cairo_t* cr = cairo_create(k);
+      Canvas(cr).image(s, {0, 0, double(want), double(want)});
+      cairo_destroy(cr);
+      cairo_surface_destroy(s);
+      s = k;
+    }
+    it = appIcons.emplace(icon, s).first;
   }
-  if (it->second) return c.image(it->second, r);
+  if (cairo_surface_t* s = it->second) {
+    double iw = cairo_image_surface_get_width(s), ih = cairo_image_surface_get_height(s), k = std::min(r.w / iw, r.h / ih);
+    cairo_save(c.cr);
+    cairo_translate(c.cr, r.x + (r.w - iw * k) / 2, r.y + (r.h - ih * k) / 2);
+    cairo_scale(c.cr, k, k);
+    cairo_set_source_surface(c.cr, s, 0, 0);
+    cairo_pattern_set_filter(cairo_get_source(c.cr), CAIRO_FILTER_GOOD);
+    cairo_paint(c.cr);
+    cairo_restore(c.cr);
+    return;
+  }
   // No bitmap: a tile with the initial, coloured by name
   static const unsigned tints[] = {0x1E6FE6, 0x7B4DE0, 0xD93A74, 0x0B8F87, 0xE07A12, 0x5E6A82};
   unsigned hash = 0;

@@ -562,6 +562,7 @@ vector<DesktopApp> installedApps() {
       if (f.size() < 9 || f.substr(f.size() - 8) != ".desktop" || !seen.insert(f).second) continue;
       DesktopApp a;
       a.id = f;
+      a.file = dir + "/" + f;
       bool in = false, hidden = false, isApp = false;
       string ex, cats;
       for (auto& l : split(readFile(dir + "/" + f), '\n')) {
@@ -635,9 +636,9 @@ void openPath(const string& path) {
   launch({"xdg-open", path});
 }
 
-void chime(const string& sound) {
+void chime(const string& sound, bool always) {
   static long long last = 0;
-  if (config::get("chimes", "on") == "off" || nowMs() - last < 150) return;
+  if (!always && (config::get("chimes", "on") == "off" || nowMs() - last < 150)) return;
   last = nowMs();
   const char* dir = getenv("PERCH_SOUNDS");
   App::get().exec({"pw-play", "--media-role=Notification", (dir ? string(dir) : "/usr/share/perch/sounds") + "/" + sound + ".wav"});

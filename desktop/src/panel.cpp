@@ -1,6 +1,9 @@
 // perch-panel: the menu bar, the dock, the app launcher and the control centre.
+#include "agenda.h"
 #include "bluetooth.h"
 #include "network.h"
+#include "notices.h"
+#include "picture.h"
 #include "power.h"
 #include "sounds.h"
 #include <X11/Xatom.h>
@@ -10,6 +13,7 @@
 #include <cstring>
 #include <ctime>
 #include <dirent.h>
+#include <set>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -51,7 +55,7 @@ void tellWm(XWindow w, const char* type, long a = 0, long b = 0) {
 
 
 
-struct Task { XWindow win = 0; string title, cls; bool active = false, hidden = false, urgent = false; long desk = 0; int app = -1; };
+struct Task { XWindow win = 0; string title, cls; bool active = false, hidden = false, urgent = false, full = false; long desk = 0; int app = -1; };
 struct State {  // shared by the bar and the dock
   vector<Task> tasks;
   vector<DesktopApp> apps;
@@ -116,6 +120,7 @@ void readTasks() {
     t.app = appOf(t.cls, inst);
     for (long s : getProp(t.win, "_NET_WM_STATE")) {
       t.hidden |= Atom(s) == app.atom("_NET_WM_STATE_HIDDEN");
+      t.full |= Atom(s) == app.atom("_NET_WM_STATE_FULLSCREEN");
       t.urgent |= Atom(s) == app.atom("_NET_WM_STATE_DEMANDS_ATTENTION");
     }
     auto d = getProp(t.win, "_NET_WM_DESKTOP");
@@ -165,22 +170,24 @@ class Flyout : public View {
 class Confirm : public Flyout {
  public:
   string title, text, verb;
-  vector<string> argv;
+  std::function<void()> act;
   Confirm() : Flyout("confirm", 340, 168) {}
-  void ask(const string& t, const string& s, const string& v, vector<string> a) {
-    title = t; text = s; verb = v; argv = std::move(a);
+  void ask(const string& t, const string& s, const string& v, vector<string> a) { ask(t, s, v, [a] { launch(a); }); }
+  void ask(const string& t, const string& s, const string& v, std::function<void()> f) {  // without an act there is only something to read
+    title = t; text = s; verb = v; act = std::move(f);
     auto sc = primary();
     moveResize(sc.x + (sc.w - pw) / 2, sc.y + int((sc.h - ph) * 0.4), pw, ph);
     show();
     grabInput();
   }
-  void go() { closeRequest(); launch(argv); }
+  void go() { closeRequest(); if (act) act(); }
   bool key(const Key& k) override { if (k.sym == XK_Return || k.sym == XK_KP_Enter) go(); else Flyout::key(k); return true; }
   void paint(Canvas& c) override {
     const Theme& t = theme();
     frame(c);
     c.text(title, {20, 22, w - 40, 26}, t.glassInk, {16, true, false, false, 0});
     c.text(text, {24, 54, w - 48, 44}, t.glassDim, {13, false, false, true, 0});
+    if (!act) { button(c, {w / 2 - 70, h - 52, 140, 34}, "OK", [this] { closeRequest(); }, Primary); return; }
     double bw = (w - 50) / 2;
     button(c, {20, h - 52, bw, 34}, "Cancel", [this] { closeRequest(); });
     button(c, {30 + bw, h - 52, bw, 34}, verb, [this] { go(); }, Primary);
@@ -397,124 +404,10 @@ class PowerFly : public Flyout {
   }
 };
 
-class CalendarFly : public Flyout {
- public:
-  int shift = 0;
-  CalendarFly() : Flyout("calendar", 296, 320) {}
-  void opening() override { shift = 0; }
-  void paint(Canvas& c) override {
-    const Theme& t = theme();
-    frame(c);
-    time_t now = time(nullptr);
-    tm today = *localtime(&now), first = today;
-    first.tm_mday = 1; first.tm_mon += shift; first.tm_hour = 12; first.tm_isdst = -1;
-    mktime(&first);
-    tm last = first;
-    last.tm_mon++; last.tm_mday = 0;
-    mktime(&last);
-    char b[64];
-    strftime(b, sizeof b, "%B %Y", &first);
-    c.text(b, {20, 14, 180, 28}, t.glassInk, {15, true});
-    iconButton(c, {w - 78, 14, 28, 28}, "back", [this] { shift--; });
-    iconButton(c, {w - 46, 14, 28, 28}, "forward", [this] { shift++; });
-    double cw = (w - 28) / 7;
-    const char* days[] = {"M", "T", "W", "T", "F", "S", "S"};
-    for (int i = 0; i < 7; i++) c.text(days[i], {14 + i * cw, 52, cw, 22}, t.glassDim, {11.5, true, false, false, 0});
-    int off = (first.tm_wday + 6) % 7;
-    for (int d = 1; d <= last.tm_mday; d++) {
-      int k = off + d - 1;
-      Rect r{14 + (k % 7) * cw, 78 + (k / 7) * 37.0, cw, 37};
-      bool is = shift == 0 && d == today.tm_mday;
-      if (is) c.fill({r.x + cw / 2 - 16, r.y + 2.5, 32, 32}, t.accent, 16);
-      c.text(std::to_string(d), r, is ? t.onAccent : k % 7 > 4 ? t.glassDim : t.glassInk, {13, is, false, false, 0});
-    }
-    wheelZone(c, {0, 0, w, h}, [this](double d) { shift += d > 0 ? 1 : -1; });
-  }
-};
-
-// ---------------------------------------------------------------- app launcher
-
-class Launchpad : public Flyout {
- public:
-  vector<DesktopApp*> shown;
-  TextField search;
-  double scroll = 0;
-  int cursor = 0, cols = 1;
-  bool follow = false;
-  Launchpad() : Flyout("launcher", 10, 10) {
-    search.placeholder = "Search";
-    search.onChange = [this] { filter(); };
-    search.onEnter = [this] { start(cursor); };
-  }
-  void toggle_() {
-    if (visible) { closeRequest(); return; }
-    state.apps = installedApps();
-    readTasks();
-    search.set("");
-    focus = &search;
-    filter();
-    auto s = primary();
-    moveResize(s.x, s.y, s.w, s.h);
-    show();
-    grabInput();
-  }
-  void filter() {
-    string q = lower(trim(search.text));
-    shown.clear();
-    for (auto& a : state.apps) if (q.empty() || lower(a.name).find(q) != string::npos || lower(a.comment).find(q) != string::npos) shown.push_back(&a);
-    std::stable_sort(shown.begin(), shown.end(), [&](auto a, auto b) { return !q.empty() && (lower(a->name).rfind(q, 0) == 0) > (lower(b->name).rfind(q, 0) == 0); });
-    cursor = 0;
-    scroll = 0;
-    redraw();
-  }
-  void start(int i) {
-    if (i < 0 || i >= int(shown.size())) return;
-    DesktopApp a = *shown[i];
-    closeRequest();
-    a.start();
-  }
-  bool key(const Key& k) override {
-    int n = int(shown.size()), d = k.sym == XK_Down ? cols : k.sym == XK_Up ? -cols : k.sym == XK_Tab ? 1 : 0;
-    if (k.sym == XK_Super_L || k.sym == XK_Super_R) return true;
-    if (!d) return Flyout::key(k);
-    if (n && cursor + d >= 0 && cursor + d < n) cursor += d;
-    follow = true;
-    return true;
-  }
-  void mouse(const Mouse& m) override { if (m.type == Mouse::Press) closeRequest(); }
-  void paint(Canvas& c) override {
-    Color white = rgb(0xFFFFFF);
-    c.glass({0, 0, w, h}, 0, Glass::Scrim);
-    const double cw = 132, ch = 132, sw = std::min(320.0, w - 40), top = std::max(100.0, h * 0.15);
-    cols = std::clamp(int((w - 80) / cw), 1, 7);
-    Rect sf{(w - sw) / 2, top - 62, sw, 38};
-    c.fill(sf, rgb(0xFFFFFF, 0.16), 19);
-    c.stroke(sf, rgb(0xFFFFFF, 0.24), 19);
-    c.icon("search", {sf.x + 13, sf.y + 11, 16, 16}, rgb(0xFFFFFF, 0.8));
-    c.text(search.text.empty() ? search.placeholder : search.text, {sf.x + 38, sf.y, sf.w - 50, sf.h}, search.text.empty() ? rgb(0xFFFFFF, 0.65) : white, {14});
-    c.fill({sf.x + 38 + (search.text.empty() ? -2 : std::min(sf.w - 52, c.textWidth(search.text.substr(0, search.cursor), {14}))), sf.y + 10, 1.5, 18}, white);
-    zone(c, sf, [](const Mouse&) {});
-    int n = int(shown.size()), rows = (n + cols - 1) / cols;
-    Rect grid{(w - cols * cw) / 2, top, cols * cw, std::floor((h - top - 30) / ch) * ch};
-    if (follow) { scroll = std::min(scroll, (cursor / cols) * ch); scroll = std::max(scroll, (cursor / cols + 1) * ch - grid.h); follow = false; }
-    c.clip(grid);
-    scrollbar(c, grid, scroll, rows * ch);
-    for (int i = 0; i < n; i++) {
-      Rect r{grid.x + (i % cols) * cw, grid.y + (i / cols) * ch - scroll, cw, ch};
-      if (r.y + ch < grid.y || r.y > grid.y + grid.h) continue;
-      bool hot = hovering(r);
-      if (hot || (i == cursor && !search.text.empty())) c.fill(r.inset(8, 4), rgb(0xFFFFFF, hot ? 0.13 : 0.18), 20);
-      drawAppIcon(c, shown[i]->icon, shown[i]->name, {r.x + cw / 2 - 36, r.y + 14, 72, 72});
-      c.text(shown[i]->name, {r.x + 10, r.y + 92, cw - 20, 24}, white, {13, true, false, false, 0});
-      zone(c, r.inset(8, 4), [this, i](const Mouse&) { start(i); });
-    }
-    if (!n) c.text("No app matches “" + search.text + "”", {0, top + 20, w, 30}, white, {14, false, false, false, 0});
-    c.unclip();
-  }
-};
-
 // ---------------------------------------------------------------- dock
 
+class Launchpad;
+void toggleApps(Launchpad* p);
 class Dock : public View {
  public:
   struct Item { int app; string id; double x = 0, size = 0; string key = "", name = "", icon = ""; bool gone = false; };  // key: what stays the same while programs come and go
@@ -669,7 +562,7 @@ class Dock : public View {
     Item it = items[i];
     auto wins = windowsOf(it);
     if (m.button == 3) return context(it, wins, m);
-    if (it.app == -2) return pad->toggle_();
+    if (it.app == -2) return toggleApps(pad);
     if (it.app == -1) return launch({"perch-files", home() + "/.local/share/Trash/files"});
     if (wins.empty() || m.button == 2) return startApp(it);
     for (size_t k = 0; k < wins.size(); k++)
@@ -684,7 +577,7 @@ class Dock : public View {
   }
   void context(const Item& it, const vector<const Task*>& wins, const Mouse& m) {
     vector<MenuItem> v;
-    if (it.app == -2) v = {{"Show Apps", [this] { pad->toggle_(); }}};
+    if (it.app == -2) v = {{"Show Apps", [this] { toggleApps(pad); }}};
     else if (it.app == -1) v = {{"Open Trash", [] { launch({"perch-files", home() + "/.local/share/Trash/files"}); }}};
     else {
       for (auto w : wins) {
@@ -864,6 +757,12 @@ class Dock : public View {
   }
 };
 
+#include "launcher.h"
+void toggleApps(Launchpad* p) { p->toggle_(); }
+
+#include "news.h"
+#include "monthfly.h"
+
 // ---------------------------------------------------------------- menu bar
 
 class Bar : public View {
@@ -874,6 +773,7 @@ class Bar : public View {
   NetFly net;
   ControlFly controls;
   CalendarFly calendar;
+  NewsFly news;
   PowerFly power;
   bool warnPower = false, warned = false;  // the battery flyout is due, came by itself
   struct Hit { Rect r; int menu; Flyout* fly; };  // what a press on the bar opens
@@ -1022,6 +922,10 @@ class Bar : public View {
     tm lt = *localtime(&now);
     strftime(b, sizeof b, config::get("clock") == "12" ? "%a %-d %b  %-I:%M %p" : "%a %-d %b  %H:%M", &lt);
     item(c.textWidth(b, {13, true}) + 20, &calendar, [&](Rect r) { c.text(b, r, ink, {13, true, false, false, 0}); });
+    item(34, &news, [&](Rect r) {
+      c.icon(quietNow() ? "belloff" : "bell", {r.x + 8, r.y + 3, 18, 18}, quietNow() ? faint : ink);
+      if (unread > 0) { c.erase({r.x + 18, r.y + 2, 10, 10}); c.fill({r.x + 19.5, r.y + 3.5, 7, 7}, rgb(0xFF453A), 3.5); }
+    });
     item(34, &controls, [&](Rect r) { c.icon("controls", {r.x + 8, r.y + 3, 18, 18}, ink); });
     wheelZone(c, {x, 0, 34, h}, [this](double d) { if (state.snd.ok) controls.setSound(std::clamp(state.snd.volume - d * 0.05, 0.0, 1.0)); });
     auto& n = state.net;
@@ -1068,6 +972,53 @@ int main() {
   Dock dock(&pad);
   Bar bar(&pad);
   changed = [&] { bar.redraw(); dock.redraw(); };
+  loadVector = [](const string& path, int size) { return loadPicture(path, size); };
+  Banner banner;
+  bar.news.opens = [&] { for (auto& k : banner.cards) if (!k.what.ring) k.leaving = true; banner.redraw(); };
+  int ringing = 0;
+  notices.arrived = [&](const Notice& n, bool known) {
+    const Task* f = state.front();
+    bool hush = !n.ring && n.urgency < 2 && (quietNow() || (f && f->full));  // nothing in front of a film
+    if (!hush) banner.show_(n);
+    if (!hush && !known && !n.silent && !n.ring) chime("notify");
+    if (!known && !bar.news.visible && !n.passing && !n.ring) unread++;
+  };
+  notices.gone = [&](unsigned id) { banner.leave(id); };
+  notices.changed = [&] { bar.redraw(); if (bar.news.visible) bar.news.refit(); if (notices.list.empty()) unread = 0; };
+  ringer.tell = [&](const Notice& n) {
+    unsigned id = notices.add(n, 0);
+    if (!n.ring) return;
+    auto left = std::make_shared<int>(100);  // about four minutes, then nobody is there
+    chime("alarm", true);
+    if (!ringing) ringing = app.timer(2400, [&, left] {
+      bool any = false;
+      for (auto& k : notices.list) any |= k.ring;
+      if (!any || --*left < 0) {
+        app.cancel(ringing); ringing = 0;
+        auto all = notices.list;
+        for (auto& k : all) if (k.ring) { Notice m = k; m.ring = false; m.silent = true; m.actions.clear(); m.urgency = 1; m.title = "Missed: " + m.title; ours.erase(k.id); notices.close(k.id, 1); notices.add(m, 0); }
+      } else chime("alarm", true);
+    }, true);
+    ours[id] = [label = n.title](const string& key) { if (key == "snooze") ringer.snooze(label); };
+  };
+  notices.start();
+  pad.uninstall = [&](const Leaving& l) {
+    if (!l.why.empty()) return bar.confirm.ask(l.name + " stays", l.why, "OK", std::function<void()>());
+    string more = l.others.empty() ? "Your documents and settings stay." : "This also removes " + (l.others.size() > 2 ? std::to_string(l.others.size()) + " packages that need it" : l.others[0] + (l.others.size() > 1 ? " and " + l.others[1] : "")) + ".";
+    bar.confirm.ask("Uninstall " + l.name + "?", more, "Uninstall", [&, l] {
+      auto done = [&, l](string o, int st) {
+        if (st && (o.find("askpass") != string::npos || o.find("password") != string::npos)) return;
+        Notice n;
+        n.app = "perch-store"; n.icon = "bag"; n.title = st ? l.name + " could not be uninstalled" : l.name + " was uninstalled";
+        if (st) n.text = o.find("sudoers") != string::npos || o.find("may not run") != string::npos ? "Only an administrator can do this." : "Details are in /run/perch-app/log.";
+        state.apps = installedApps();
+        notices.add(n, 0);
+        readTasks(); dock.rebuild(); bar.redraw();
+      };
+      if (l.package.empty()) { bool bad = remove(l.file.c_str()) != 0; return done("", bad); }
+      app.exec({"env", "PERCH_REASON=Uninstall " + l.name, "SUDO_ASKPASS=/usr/bin/perch-askpass", "sudo", "-A", "/usr/lib/perch/admin", "app-remove", l.package}, done);
+    });
+  };
   // Runs every few seconds: redraw only what is new, an idle desktop must cost nothing
   repoll = [&] {
     Net n = readNet();
@@ -1119,7 +1070,10 @@ int main() {
       return true;
     }
     if (e.type == ClientMessage && e.xclient.message_type == app.atom("_PERCH_PANEL")) {
-      if (Atom(e.xclient.data.l[0]) == app.atom("MENU")) pad.toggle_(); else { repoll(); resound(); }
+      if (Atom(e.xclient.data.l[0]) == app.atom("MENU")) pad.toggle_();
+      else if (Atom(e.xclient.data.l[0]) == app.atom("NEWS")) bar.toggle_(&bar.news);
+      else if (Atom(e.xclient.data.l[0]) == app.atom("AGENDA")) { ringer.check(); if (bar.calendar.visible) bar.calendar.refit(); }
+      else { repoll(); resound(); }
       return true;
     }
     return false;
@@ -1136,7 +1090,7 @@ int main() {
     if (long n = apps(); n != a && !pad.visible) { a = n; state.apps = installedApps(); refresh(); }
   }, true);
   // Tick on the minute
-  std::function<void()> tick = [&] { bar.redraw(); app.timer(int(60 - time(nullptr) % 60) * 1000 + 50, tick); };
+  std::function<void()> tick = [&] { bar.redraw(); ringer.check(); app.timer(int(60 - time(nullptr) % 60) * 1000 + 50, tick); };
   tick();
   return app.run();
 }

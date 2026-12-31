@@ -1,6 +1,7 @@
 #!/bin/bash
 # The few things in Settings that need root. Run through sudo by perch-settings.
 #   admin check | upgrade | firefox | auto on|off | firewall on|off | source <address>|off
+#   admin app-install PACKAGE | app-remove PACKAGE
 #   admin user-add NAME admin|standard      name and password as two lines of input
 #   admin user-set NAME admin|standard      the same; without a password it stays
 #   admin user-delete NAME keep|erase       keeps or erases the files
@@ -20,7 +21,7 @@ job() {  # in its own unit, so that closing the window or restarting the desktop
   fi
   systemctl reset-failed "$1" 2>/dev/null
   mkdir -p "/run/$1"; echo "0 Starting" > "/run/$1/status"; : > "/run/$1/log"
-  exec systemd-run -q --collect --wait --unit="$1" /usr/lib/perch/admin "$2"
+  exec systemd-run -q --collect --wait --unit="$1" /usr/lib/perch/admin "${@:2}"
 }
 apt_with_progress() {
   mkdir -p $RUN; mkfifo -m 600 $RUN/fd.$$ || exit 1
@@ -71,6 +72,21 @@ firefox-now)
   RUN=/run/perch-firefox
   apt-get $WAIT $PATIENCE -qq update >> $RUN/log 2>&1
   apt_with_progress install firefox ;;
+app-install|app-remove)
+  [[ ${2:-} =~ ^[a-z0-9][a-z0-9+.-]+$ ]] || die "That is not the name of a package"
+  while systemctl is-active -q perch-app; do sleep 1; done  # one after the other
+  mkdir -p /run/perch-app; echo "$1 $2" > /run/perch-app/what
+  job perch-app "$1-now" "$2" ;;
+app-install-now)
+  RUN=/run/perch-app
+  if [ -z "$(find /var/lib/apt/lists -maxdepth 1 -name '*Packages*' -mmin -1440 2>/dev/null)" ] || ! apt-cache show "$2" >/dev/null 2>&1; then
+    echo "0 Looking for the newest version" > $RUN/status; apt-get $WAIT $PATIENCE -qq update >> $RUN/log 2>&1
+  fi
+  apt_with_progress install "$2" ;;
+app-remove-now)
+  RUN=/run/perch-app
+  if apt-get -s remove --auto-remove "$2" | grep -Eq '^Remv (perch-desktop|pipit-base) '; then echo "-1 Failed" > $RUN/status; echo "Pipit needs $2" >> $RUN/log; exit 1; fi
+  apt_with_progress remove --auto-remove "$2" ;;
 auto)
   case ${2:-} in on) v=1 ;; off) v=0 ;; *) exit 2 ;; esac
   printf 'APT::Periodic::Update-Package-Lists "%s";\nAPT::Periodic::Unattended-Upgrade "%s";\nAPT::Periodic::AutocleanInterval "7";\n' $v $v > /etc/apt/apt.conf.d/20auto-upgrades ;;
