@@ -7,6 +7,7 @@
 #include "picture.h"
 #include "power.h"
 #include "sounds.h"
+#include <chrono>
 #include <X11/Xatom.h>
 #include <X11/extensions/shape.h>
 #include <algorithm>

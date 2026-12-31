@@ -202,8 +202,8 @@ build_pi_root() {
   open_root "$R"
   printf '#!/bin/sh\nexit 101\n' > "$R/usr/sbin/policy-rc.d"; chmod 755 "$R/usr/sbin/policy-rc.d"
   # What only the ISO or other computers need
-  in_chroot "$R" sh -ec "dpkg-query -f '\${Package} \${Status}\n' -W 'linux-image-*' 'grub-*' 'shim-*' 'live-boot*' efibootmgr os-prober mokutil spice-vdagent firmware-amd-graphics firmware-iwlwifi 2>/dev/null |
-    awk '/ installed$/ {print \$1}' | xargs dpkg --purge --force-depends >/dev/null"
+  in_chroot "$R" sh -ec "dpkg-query -f '\${Package} \${Status}\n' -W 'linux-image-*' 'grub*' 'shim-*' 'live-boot*' efibootmgr os-prober mokutil spice-vdagent firmware-amd-graphics firmware-iwlwifi 2>/dev/null |
+    awk '/ installed$/ {print \$1}' | xargs dpkg --purge --force-remove-protected >/dev/null"
   rm -rf "$R"/boot/* "$R"/lib/modules/*
   cp -r --no-preserve=ownership image/pi/. "$R/"
   mkdir -p "$R/boot/firmware"; cp image/pi-config.txt "$R/boot/firmware/config.txt"

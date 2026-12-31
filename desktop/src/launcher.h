@@ -66,7 +66,9 @@ class Launchpad : public Flyout {
     }
     writeFile(path(), s);
   }
+  std::chrono::steady_clock::time_point closedAt{};
   void toggle_() {
+    if (std::chrono::steady_clock::now() - closedAt < std::chrono::milliseconds(300)) return;  // Super+Space: Super alone has closed it already
     if (visible) { closeRequest(); return; }
     state.apps = installedApps();
     readTasks();
@@ -110,7 +112,7 @@ class Launchpad : public Flyout {
   }
   void closeRequest() override { if (open >= 0) closeFolder(); drag = {}; Flyout::closeRequest(); }
   bool key(const Key& k) override {
-    if (k.sym == XK_Super_L || k.sym == XK_Super_R) return true;
+    if (k.sym == XK_Super_L || k.sym == XK_Super_R) { closedAt = std::chrono::steady_clock::now(); closeRequest(); return true; }  // the key that opened it
     if (k.sym == XK_Escape && drag.down) { drag = {}; load(); redraw(); return true; }
     if (k.sym == XK_Escape && open >= 0) { closeFolder(); return true; }
     int n = count(), across = open >= 0 ? inCols() : cols;
