@@ -1,18 +1,18 @@
 Architectures: amd64 arm64
 Codename: trixie
-Date: Thu, 31 Dec 2026 07:37:23 +0000
+Date: Thu, 31 Dec 2026 18:41:16 +0000
 Label: Pipit
 Origin: Pipit
 Suite: stable
 MD5Sum:
- 3c0bbf746fabdb102c90a9ab083b282d             7588 Packages
- b651db9cb6629ea46b2c17248754a18a             2249 Packages.gz
+ 952e4a81b9f848cedcdc9bea9bf7ed54             7973 Packages
+ 2bdb08b80fd39c6f77f3f3cc63cada72             2274 Packages.gz
 SHA1:
- ebaca977b332d1985a11a6dd75921e648da0bb1d             7588 Packages
- 5713d944778f0fea4fcdf437e1b95d5114762009             2249 Packages.gz
+ b16e7d72ff68908d2340f6b69d59923fdd960ef9             7973 Packages
+ e3b59667631495e401e0482d193042457dcb1b96             2274 Packages.gz
 SHA256:
- 06ee1660e6090d65f43f044716e6bb34f945e3b9b40b3ef3c35580eb5958b5ba             7588 Packages
- c99f45fd190382e655da2b7272c694c33e342a836c3777c85899e80d3289632e             2249 Packages.gz
+ 0cae8b445e9167cccf1fcdeead13a82e789ab3932c1760ac0a2c2af51265d0b0             7973 Packages
+ 69e540acdd5f9d2c9da03a7a4e503b2717e1236e53945665f9cd535ba80ab647             2274 Packages.gz
 SHA512:
- d9231c40160020fe428e8d544a1a231bda6bffcb8a7efd7a065e54f2d22321c64cb925d70d1360bbaaa3820904faaaf2adf6c46c886aa05e919fdc3555b5b0dc             7588 Packages
- c78762b7196987ac9b359acb17110fa7bb7ff32699a51c927ab5b68306538191ea5816e79b22b3e0a123ae426c93ec73c9631d3e904a339e34b568a37222bbbb             2249 Packages.gz
+ 4c3f67bb7f1565c43012bd87d0b0e12362da54707dbfaa85181d230779fe0bf1efd4a22337c96fdd2d7c68de485d945ae31620bc2d4183097211535444cde41b             7973 Packages
+ e0d433a73d6a91656787679c13ab34b82d4e3219e31ceba4830b35abf725d37c091f070a85743f6e9081e178dd9219f6b02eef2c99be027f00304de86ab82c3b             2274 Packages.gz
