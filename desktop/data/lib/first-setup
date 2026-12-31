@@ -1,0 +1,82 @@
+#!/bin/bash
+# Turns a ready-made image, such as the one for the Raspberry Pi, into somebody's own system. Run as root by perch-install
+# while /etc/pipit/setup exists. Reads key=value lines from standard input: fullname, user, password, host, zone, layout, variant,
+# updates, firefox, all as in install-system. The session it runs in belongs to the account "setup", which the next start removes.
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C.UTF-8 DEBIAN_FRONTEND=noninteractive
+STATUS=/run/perch-install/status
+fail() { echo "ERROR: $*"; exit 1; }
+step() { echo "$1 $2" > $STATUS.new; mv $STATUS.new $STATUS; }
+
+[ "$(id -u)" = 0 ] || fail "This must run as root."
+[ -e /etc/pipit/setup ] || fail "This computer is set up already."
+declare -A O=()
+while IFS= read -r line; do case $line in [a-z]*=*) O[${line%%=*}]=${line#*=} ;; esac; done
+line=
+user=${O[user]:-}; host=${O[host]:-}; zone=${O[zone]:-Etc/UTC}; layout=${O[layout]:-us}; variant=${O[variant]:-}
+name=${O[fullname]:-$user}
+[[ $user =~ ^[a-z][a-z0-9_-]{0,30}$ ]] || fail "The user name is not valid."
+[[ $host =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$ ]] || fail "The computer name is not valid."
+[[ $name != *[:,]* ]] || fail "The name cannot contain ':' or ','."
+[ -n "${O[password]:-}" ] || fail "A password is required."
+[[ $layout =~ ^[a-z]+$ && $variant =~ ^[a-z0-9_-]*$ ]] || fail "The keyboard layout is not valid."
+[[ $zone != *..* && -f /usr/share/zoneinfo/$zone ]] || fail "The time zone is not valid."
+mkdir -p /run/perch-install
+
+step 5 "Setting up your account"
+if [ "$(cat /etc/pipit/setup-user 2>/dev/null)" != "$user" ]; then  # the same one again after an attempt that was cut short
+  ! getent passwd "$user" >/dev/null && ! getent group "$user" >/dev/null || fail "The user name is taken by the system. Choose another one."
+  groups=
+  for g in sudo audio video input netdev plugdev render systemd-journal lpadmin scanner bluetooth; do getent group $g >/dev/null && groups+="${groups:+,}$g"; done
+  useradd -m -s /bin/bash -c "$name" -G "$groups" "$user" || fail "The account could not be made."
+  echo "$user" > /etc/pipit/setup-user
+fi
+printf '%s:%s\n' "$user" "${O[password]}" | chpasswd || fail "The password was not accepted."
+unset 'O[password]'
+[ "$(passwd -S "$user" | cut -d' ' -f2)" = P ] || fail "The password could not be set."
+echo "$host" > /etc/hostname
+printf '127.0.0.1\tlocalhost\n127.0.1.1\t%s\n::1\t\tlocalhost ip6-localhost ip6-loopback\n' "$host" > /etc/hosts
+ln -sf "/usr/share/zoneinfo/$zone" /etc/localtime; echo "$zone" > /etc/timezone
+printf 'XKBMODEL="pc105"\nXKBLAYOUT="%s"\nXKBVARIANT="%s"\nXKBOPTIONS=""\n' "$layout" "$variant" > /etc/default/keyboard
+if [ "$layout" != us ] || [ -n "$variant" ]; then
+  install -d -o "$user" -g "$user" "/home/$user/.config" "/home/$user/.config/perch"
+  sed -i '/^keyboard=/d' "/home/$user/.config/perch/perch.conf" 2>/dev/null || true
+  echo "keyboard=$layout${variant:+:$variant}" >> "/home/$user/.config/perch/perch.conf"
+  chown "$user:$user" "/home/$user/.config/perch/perch.conf"
+fi
+# Which Wi-Fi channels are allowed depends on the country. Without one, some networks at 5 GHz stay invisible.
+country=$(awk -F'\t' -v z="$zone" '$3==z {print $1; exit}' /usr/share/zoneinfo/zone.tab)
+[ -z "$country" ] || echo "options cfg80211 ieee80211_regdom=$country" > /etc/modprobe.d/pipit-wifi-country.conf
+
+# ---- from the internet. Nothing here may spoil the setup
+quiet="-o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=2 -o DPkg::Lock::Timeout=300 -o APT::Install-Recommends=false -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold"
+fetch() {  # from percent $1 on, $2 percents wide, called $3: downloads what the apt command after it needs
+  local from=$1 wide=$2 what=$3; shift 3
+  timeout 3600 apt-get $quiet -y -o APT::Status-Fd=1 --download-only "$@" | while IFS=: read -r kind _ percent _; do
+    [ "$kind" != dlstatus ] || step $((from + ${percent%%.*} * wide / 100)) "$what"
+  done
+}
+rm -f /run/perch-install/firefox
+if { [ "${O[updates]:-}" = 1 ] || [ "${O[firefox]:-}" = 1 ]; } && curl -sfI -m 15 -o /dev/null http://deb.debian.org/debian/dists/trixie/Release; then
+  step 15 "Looking for updates"
+  timeout 600 apt-get $quiet -qq update || true
+  if [ "${O[updates]:-}" = 1 ]; then
+    fetch 20 25 "Downloading updates" --with-new-pkgs upgrade && step 45 "Installing updates" && apt-get $quiet -y --no-download --with-new-pkgs upgrade || { dpkg --configure -a || true; echo "The updates were not all installed. They come with the next automatic update."; }
+  fi
+  if [ "${O[firefox]:-}" = 1 ]; then
+    if curl -sfI -m 15 -o /dev/null https://packages.mozilla.org/apt/dists/mozilla/Release && fetch 75 12 "Downloading Firefox" install firefox && step 87 "Installing Firefox" && apt-get $quiet -y --no-download install firefox; then touch /run/perch-install/firefox
+    else dpkg --configure -a || true; echo "Firefox was not installed. It is fetched at its first start."; fi
+  fi
+  apt-get clean || true
+fi
+
+step 95 "Finishing"
+# The start screen's part of the system knows the keyboard too
+[ "$layout" = us ] && [ -z "$variant" ] || update-initramfs -u -k all >/dev/null 2>&1 || true
+cp /usr/share/perch/greetd-installed.toml /etc/greetd/config.toml
+systemctl enable apt-daily.timer apt-daily-upgrade.timer fstrim.timer dpkg-db-backup.timer >/dev/null 2>&1 || true
+usermod -L -e 1 setup
+touch /etc/pipit/setup-done
+rm -f /etc/sudoers.d/pipit-live /etc/polkit-1/rules.d/50-pipit-live.rules /etc/pipit/setup-user /etc/pipit/setup
+sync
+step 100 "Done"

@@ -1,0 +1,9 @@
+[Unit]
+Description=Use the whole card or disk
+ConditionPathExists=/etc/pipit/grow
+After=local-fs.target systemd-remount-fs.service
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/pipit/grow
+[Install]
+WantedBy=multi-user.target

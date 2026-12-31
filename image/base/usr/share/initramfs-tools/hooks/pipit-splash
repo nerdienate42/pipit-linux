@@ -22,3 +22,4 @@ if [ -r /etc/default/keyboard ] && [ -x /usr/lib/perch/keymap ]; then
   else rm -f "$DESTDIR/etc/pipit.keys"; fi
 fi
 manual_add_modules virtio-gpu bochs cirrus qxl vmwgfx
+case $version in *-rpi-*) manual_add_modules vc4 ;; esac

@@ -1,0 +1,10 @@
+#!/bin/sh
+# Once, at the first start: the root partition and its file system take what is left of the card
+set -e
+part=$(findmnt -no SOURCE /)
+disk=/dev/$(lsblk -dno PKNAME "$part")
+n=$(cat "/sys/class/block/${part#/dev/}/partition")
+echo ", +" | sfdisk -q --no-reread --force -N "$n" "$disk" || true   # refused when nothing is left
+partx -u --nr "$n" "$disk"
+resize2fs "$part"
+rm -f /etc/pipit/grow

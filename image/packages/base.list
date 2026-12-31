@@ -19,6 +19,8 @@ cryptsetup cryptsetup-initramfs systemd-cryptsetup
 unattended-upgrades python3-distro-info ufw
 # network
 network-manager wpasupplicant wireless-regdb rfkill bluez network-manager-openvpn
+# notifications from scripts, network drives (see base.depends)
+libnotify-bin cifs-utils keyutils
 # sound
 rtkit pulseaudio-utils pipewire pipewire-pulse pipewire-alsa wireplumber libspa-0.2-bluetooth alsa-ucm-conf alsa-utils
 # display server and drivers (the desktop itself is ours)

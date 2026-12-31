@@ -545,6 +545,7 @@ void manage(XWindow w, bool existing) {
     int d = app.px(30) * step;
     c->box.x = wa.x + std::max(0, (wa.w - c->box.w) / 2 - app.px(60)) + d;
     c->box.y = wa.y + std::max(0, (wa.h - c->box.h) / 3 - app.px(20)) + d;
+    if (setupPending()) { c->box.x = wa.x + (wa.w - c->box.w) / 2; c->box.y = wa.y + (wa.h - c->box.h) / 2; }  // it is alone on the screen
   }
   clampToScreen(c);
   c->saved = c->box;

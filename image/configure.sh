@@ -3,8 +3,13 @@
 set -e
 groups=
 for g in sudo audio video input netdev plugdev render systemd-journal lpadmin scanner bluetooth; do getent group $g >/dev/null && groups="$groups${groups:+,}$g"; done
-useradd -m -s /bin/bash -c "Pipit" -G "$groups" pipit
-passwd -d pipit >/dev/null
+live=pipit
+if [ -e /etc/pipit/setup ]; then  # a ready-made image: this account is for the first setup only, and leaves the usual number to the owner
+  live=setup
+  useradd -m -u 890 -s /bin/bash -c "Setup" -G "$groups" setup
+  sed -i 's/^pipit /setup /' /etc/sudoers.d/pipit-live; sed -i 's/"pipit"/"setup"/' /etc/polkit-1/rules.d/50-pipit-live.rules
+else useradd -m -s /bin/bash -c "Pipit" -G "$groups" pipit; fi
+passwd -d $live >/dev/null
 passwd -l root >/dev/null
 chmod 0440 /etc/sudoers.d/pipit-live
 rm -f /etc/motd; : > /etc/motd
@@ -16,7 +21,7 @@ S
 rm -f /etc/apt/sources.list.d/0000* /etc/apt/apt.conf.d/99mmdebstrap
 printf 'needs_root_rights=auto\nallowed_users=console\n' > /etc/X11/Xwrapper.config
 ln -sf /usr/share/zoneinfo/Etc/UTC /etc/localtime
-cp /usr/share/perch/greetd-live.toml /etc/greetd/config.toml
+sed "s/^user = \"pipit\"/user = \"$live\"/" /usr/share/perch/greetd-live.toml > /etc/greetd/config.toml
 systemctl enable NetworkManager systemd-timesyncd greetd >/dev/null 2>&1
 systemctl set-default graphical.target >/dev/null 2>&1
 # Nothing here runs on a schedule in a live session
@@ -29,4 +34,4 @@ printf 'APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgr
 systemctl disable cups.service saned.socket unattended-upgrades.service >/dev/null 2>&1 || true
 systemctl enable cups.socket cups.path avahi-daemon bluetooth >/dev/null 2>&1
 fc-cache -f
-update-initramfs -c -k "$(ls /lib/modules | sort -V | tail -1)"
+for k in $(ls /lib/modules); do update-initramfs -c -k "$k"; done

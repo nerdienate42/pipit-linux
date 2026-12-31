@@ -329,6 +329,7 @@ int main(int argc, char** argv) {
   holdButtons();
   XGrabKey(app.dpy, XKeysymToKeycode(app.dpy, XF86XK_PowerOff), AnyModifier, app.root, True, GrabModeAsync, GrabModeAsync);
   app.timer(3000, watchPower, true);
+  if (setupPending()) parts[2].program = "perch-install";  // nothing but the setup, until there is an account
   startParts();
   if (liveSession() && !getenv("PERCH_WELCOMED")) {  // what most people start the stick for. Closing it leaves the desktop to look around
     setenv("PERCH_WELCOMED", "1", 1);

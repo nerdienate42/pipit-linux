@@ -307,6 +307,7 @@ string lower(string s);
 double approach(double now, double target, double rate);  // one animation step, snaps when close
 extern double frameStep;  // how long the current step is, in units of 15 ms, so that speed does not depend on the frame rate
 bool liveSession();       // running from the USB stick or disc
+bool setupPending();      // a ready-made image nobody has set up yet
 
 void chime(const string& sound, bool always = false);  // notify, error, alarm, volume or camera. Not always: nothing if the user turned them off
 // Tells the user something through the notification centre. open: what a click opens, a file or "app:" and a command

@@ -14,6 +14,7 @@ using namespace perch;
 namespace {
 App& app = App::get();
 const char* Helper = "/usr/lib/perch/install-system";
+const char* SetupHelper = "/usr/lib/perch/first-setup";
 const char* StatusFile = "/run/perch-install/status";
 
 class Install : public View {
@@ -47,12 +48,13 @@ class Install : public View {
   double scroll = 0, keyScroll = 0, percent = 0, shown = 0;
   int poll = 0;
   Dialog dialog;
+  const bool setup = setupPending();  // Pipit is on the disk already: only the account and the settings are missing
   Networks nets;
   enum { Asking, Online, Unreachable } online = Asking;
   bool wantFirefox = true, wantUpdates = true, testing = false;
   int lookTimer = 0, looks = 0;
 
-  Install() : View("Install Pipit", 760, 560) {
+  Install() : View(setupPending() ? "Set Up Pipit" : "Install Pipit", 760, 560) {
     citySearch.placeholder = "Search cities";
     citySearch.onChange = [this] { scroll = 0; };
     tryKeys.placeholder = "Type here to try the keyboard";
@@ -73,7 +75,7 @@ class Install : public View {
     nets.wantPassword = [this] { focusField(&nets.pass); };
     nets.changed = [this] { if (nets.asking.empty()) focusField(nullptr); test(); };
     app.exec({"/usr/lib/pipit/wifi-firmware", "status"}, [this](string o, int) { missing = trim(o); redraw(); });
-    findDrives();
+    if (!setup) findDrives();
     show();
   }
   static string suggest(const string& s) {
@@ -144,6 +146,7 @@ class Install : public View {
     if (!ok) return "The user name must start with a letter and use only a–z, 0–9, - and _";
     static const char* taken[] = {"root", "daemon", "bin", "sys", "sync", "games", "man", "lp", "mail", "news", "uucp", "proxy", "backup", "list", "irc", "nobody", "sudo", "audio", "video",
                                   "users", "staff", "input", "render", "plugdev", "netdev", "disk", "tty", "adm", "shadow", "utmp", "kvm", "messagebus", "polkitd", "rtkit", "crontab"};
+    if (setup && user.text == "setup") return "“setup” is used by the system. Choose another user name";
     for (auto t : taken) if (user.text == t) return "“" + user.text + "” is used by the system. Choose another user name";
     if (pass.text.empty()) return "Choose a password";
     if (pass.text.size() < 6) return "The password needs at least 6 characters";
@@ -168,9 +171,10 @@ class Install : public View {
   }
   void next() {
     if (!ready()) return;
-    if (step == Review) return begin();
+    if (step == (setup ? Account : Review)) return begin();
     if (step >= Working) return;
     step = Step(step + 1);
+    if (setup && step == Disk) step = Account;
     focusField(step == Account ? &full : nullptr);
     if (step == Internet) lookForNetworks();
     if (step == Disk) findDrives();
@@ -297,7 +301,7 @@ class Install : public View {
     if (place >= 0 && places[place].arg == q.dev) { place = -1; }
     filesPart = filesPart == q.dev ? "" : q.dev;
   }
-  void previous() { if (step > Welcome && step < Working) { step = Step(step - 1); if (step == Internet) lookForNetworks(); } focusField(nullptr); scroll = 0; }
+  void previous() { if (step > Welcome && step < Working) { step = Step(step - 1); if (setup && step == Disk) step = Internet; if (step == Internet) lookForNetworks(); } focusField(nullptr); scroll = 0; }
   string division() const {
     if (editor) return filesPart.empty() ? "" : "\nhome=" + filesPart;
     if (everything()) return "";
@@ -313,10 +317,10 @@ class Install : public View {
     percent = shown = 0;
     keepAwake(true);
     size_t p = layout.find(':');
-    auto& at = places[place];
-    string in = "disk=" + drives[at.drive].dev + "\nmode=" + at.mode + "\nplace=" + at.arg + division() + "\nfullname=" + trim(full.text) + "\nuser=" + user.text + "\npassword=" + pass.text + (encrypt ? "\nphrase=" + (samePhrase ? pass.text : phrase.text) : "") + "\nhost=" + host.text + "\nzone=" + zone_ + "\nupdates=" + (wantUpdates ? "1" : "0") + "\nfirefox=" + (wantFirefox ? "1" : "0") +
+    string where = setup ? "" : "disk=" + drives[places[place].drive].dev + "\nmode=" + places[place].mode + "\nplace=" + places[place].arg + division() + "\n";
+    string in = where + "fullname=" + trim(full.text) + "\nuser=" + user.text + "\npassword=" + pass.text + (encrypt ? "\nphrase=" + (samePhrase ? pass.text : phrase.text) : "") + "\nhost=" + host.text + "\nzone=" + zone_ + "\nupdates=" + (wantUpdates ? "1" : "0") + "\nfirefox=" + (wantFirefox ? "1" : "0") +
                 "\nlayout=" + layout.substr(0, p) + "\nvariant=" + (p == string::npos ? "" : layout.substr(p + 1)) + "\n";
-    app.exec({"sudo", "-n", Helper}, [this](string o, int st) {
+    app.exec({"sudo", "-n", setup ? SetupHelper : Helper}, [this](string o, int st) {
       app.cancel(poll);
       keepAwake(false);
       if (!st) { step = Done; percent = 100; }
@@ -336,6 +340,8 @@ class Install : public View {
     }, true);
   }
   void closeRequest() override {
+    if (setup && step == Working) return;
+    if (setup) { dialog.ask(this, "Set up Pipit later?", "The computer shuts down, and this window is there again at the next start.", {{"Cancel", nullptr}, {"Shut Down", [] { launch({"perch-session", "--poweroff"}); }, Primary}}); return; }
     if (step == Working) { dialog.ask(this, "Pipit is being installed", "Stopping now would leave the installation unusable. This window closes when it is finished.", {{"Continue", nullptr, Primary}}); return; }
     app.quit();
   }
@@ -430,7 +436,7 @@ class Install : public View {
       c.text(about, {f.x + 16, y + 27, f.w - 90, 20}, t.dim, {12.5});
       toggle(c, {f.x + f.w - 58, y, 42, 54}, on, [&on] { on = !on; });
     };
-    option(f.y, "Install updates now", "Everything newer than this installer. Otherwise Pipit fetches them by itself later.", wantUpdates);
+    option(f.y, "Install updates now", setup ? "Everything newer than this image. Otherwise Pipit fetches them by itself later." : "Everything newer than this installer. Otherwise Pipit fetches them by itself later.", wantUpdates);
     c.fill({f.x + 16, f.y + 54, f.w - 32, 1}, t.hair);
     option(f.y + 54, "Install Firefox now", "Downloaded from Mozilla. Otherwise that happens when you first open it.", wantFirefox);
     if (!nets.net.hasWifi) return;
@@ -744,12 +750,13 @@ class Install : public View {
     switch (step) {
       case Welcome:
         c.icon("perch-logo", mid, {});
-        c.text("Install Pipit", {40, mid.y + 144, w - 80, 44}, t.ink, {30, true, false, false, 0});
-        c.text("This puts Pipit Linux on a disk of this computer. It takes a few minutes, and works without internet too. You can give it a whole disk, free space, or one partition beside another system.\n\nSave anything important first.",
+        c.text(setup ? "Welcome to Pipit" : "Install Pipit", {40, mid.y + 144, w - 80, 44}, t.ink, {30, true, false, false, 0});
+        if (setup) c.text("A few questions, and this computer is yours: keyboard, time zone, internet, and the account you log in with.", {w / 2 - 230, mid.y + 196, 460, 120}, t.dim, {14, false, false, true, 0});
+        else c.text("This puts Pipit Linux on a disk of this computer. It takes a few minutes, and works without internet too. You can give it a whole disk, free space, or one partition beside another system.\n\nSave anything important first.",
                {w / 2 - 230, mid.y + 196, 460, 120}, t.dim, {14, false, false, true, 0});
         break;
       case Region: title(c, "Keyboard and time", "Set the keyboard before you choose a password."); region(c, r); break;
-      case Internet: title(c, "Internet", "Optional. With a connection, Pipit is installed up to date and with Firefox."); internet(c, r); break;
+      case Internet: title(c, "Internet", setup ? "Optional. With a connection, Pipit starts up to date and with Firefox." : "Optional. With a connection, Pipit is installed up to date and with Firefox."); internet(c, r); break;
       case Disk: title(c, "Where to install", editor ? place < 0 ? "Choose the partition for Pipit. Changes are made at once and cannot be undone." : "Changes to partitions are made at once and cannot be undone." : "A whole disk, free space, or one partition. The stick you started from is not listed."); disks(c, r); break;
       case Account: title(c, "Your account", "Pipit is locked with your password."); account(c, r); break;
       case Encryption: title(c, "Encryption", "Optional. Good for laptops, and for computers that others can reach."); encryption(c, r); break;
@@ -758,7 +765,7 @@ class Install : public View {
         shown = approach(shown, percent, 0.08);
         if (shown != percent) animate();
         c.icon("perch-logo", mid, {});
-        c.text("Installing Pipit", {40, mid.y + 144, w - 80, 40}, t.ink, {24, true, false, false, 0});
+        c.text(setup ? "Setting up Pipit" : "Installing Pipit", {40, mid.y + 144, w - 80, 40}, t.ink, {24, true, false, false, 0});
         Rect bar{w / 2 - 200, mid.y + 210, 400, 8};
         c.fill(bar, Color{t.ink.r, t.ink.g, t.ink.b, 0.10}, 4);
         c.fill({bar.x, bar.y, std::max(8.0, bar.w * shown / 100), 8}, t.accent, 4);
@@ -768,12 +775,12 @@ class Install : public View {
       case Done:
         c.fill({mid.x + 20, mid.y + 20, 88, 88}, rgb(0x2FB457), 44);
         c.icon("check", {mid.x + 42, mid.y + 42, 44, 44}, rgb(0xFFFFFF));
-        c.text("Pipit is installed", {40, mid.y + 144, w - 80, 44}, t.ink, {28, true, false, false, 0});
-        c.text("Restart, and take out the USB stick or disc when the screen goes dark. " + string(encrypt ? "Enter the passphrase of the disk, then log in with your password." : "Then log in with your password.") + string(access("/run/perch-install/firefox", F_OK) ? string("\n\nFirefox is downloaded when you first open it.") : ""), {w / 2 - 220, mid.y + 196, 440, 90}, t.dim, {14, false, false, true, 0});
+        c.text(setup ? "Pipit is ready" : "Pipit is installed", {40, mid.y + 144, w - 80, 44}, t.ink, {28, true, false, false, 0});
+        c.text((setup ? string("Restart once. ") : "Restart, and take out the USB stick or disc when the screen goes dark. ") + string(encrypt ? "Enter the passphrase of the disk, then log in with your password." : "Then log in with your password.") + string(access("/run/perch-install/firefox", F_OK) ? string("\n\nFirefox is downloaded when you first open it.") : ""), {w / 2 - 220, mid.y + 196, 440, 90}, t.dim, {14, false, false, true, 0});
         break;
       case Failed:
         c.icon("info", {mid.x + 32, mid.y + 32, 64, 64}, t.warn);
-        c.text("Pipit could not be installed", {40, mid.y + 120, w - 80, 44}, t.ink, {24, true, false, false, 0});
+        c.text(setup ? "Pipit could not be set up" : "Pipit could not be installed", {40, mid.y + 120, w - 80, 44}, t.ink, {24, true, false, false, 0});
         c.text(trouble, {w / 2 - 260, mid.y + 172, 520, 100}, t.dim, {13.5, false, false, true, 0});
         break;
     }
@@ -781,11 +788,13 @@ class Install : public View {
     double y = h - 56;
     if (step > Welcome && step < Working) {
       button(c, {40, y, 110, 36}, "Back", [this] { previous(); });
-      for (int i = 0; i < 6; i++) c.fill({w / 2 - 49 + i * 18.0, y + 14, 8, 8}, i + 1 == step ? t.accent : Color{t.ink.r, t.ink.g, t.ink.b, 0.18}, 4);
+      int pages = setup ? 3 : 6, page = setup && step == Account ? 3 : step;
+      for (int i = 0; i < pages; i++) c.fill({w / 2 + 5 - pages * 9 + i * 18.0, y + 14, 8, 8}, i + 1 == page ? t.accent : Color{t.ink.r, t.ink.g, t.ink.b, 0.18}, 4);
     }
-    if (step < Working) button(c, {w - 150, y, 110, 36}, step == Welcome ? "Start" : step == Review ? "Install" : step == Internet && online == Unreachable ? "Skip" : "Continue", [this] { next(); }, step == Review ? Danger : Primary, ready());
-    if (step == Done) { button(c, {w / 2 - 130, y - 10, 124, 36}, "Later", [] { app.quit(); }); button(c, {w / 2 + 6, y - 10, 124, 36}, "Restart", [] { launch({"perch-session", "--reboot"}); }, Primary); }
-    if (step == Failed) button(c, {w / 2 - 70, y - 10, 140, 36}, "Start Again", [this] { step = Disk; findDrives(); }, Primary);
+    if (step < Working) button(c, {w - 150, y, 110, 36}, step == Welcome ? "Start" : step == Review ? "Install" : setup && step == Account ? "Set Up" : step == Internet && online == Unreachable ? "Skip" : "Continue", [this] { next(); }, step == Review ? Danger : Primary, ready());
+    if (step == Done && setup) button(c, {w / 2 - 70, y - 10, 140, 36}, "Restart", [] { launch({"perch-session", "--reboot"}); }, Primary);
+    else if (step == Done) { button(c, {w / 2 - 130, y - 10, 124, 36}, "Later", [] { app.quit(); }); button(c, {w / 2 + 6, y - 10, 124, 36}, "Restart", [] { launch({"perch-session", "--reboot"}); }, Primary); }
+    if (step == Failed) button(c, {w / 2 - 70, y - 10, 140, 36}, "Start Again", [this] { step = setup ? Account : Disk; if (!setup) findDrives(); }, Primary);
     paintSheet(c);
     dialog.paint(this, c);
   }

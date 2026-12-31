@@ -108,6 +108,7 @@ static string withUnit(double b, double step) {
 
 double frameStep = 1;
 bool liveSession() { return !access("/run/live/medium", F_OK); }
+bool setupPending() { return !access("/etc/pipit/setup", F_OK); }
 double approach(double now, double target, double rate) {
   double n = now + (target - now) * (1 - std::pow(1 - rate, frameStep));
   return std::abs(target - n) < 0.004 * std::max(1.0, std::abs(target)) ? target : n;

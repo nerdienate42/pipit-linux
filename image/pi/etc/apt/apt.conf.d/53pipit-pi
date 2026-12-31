@@ -1,0 +1,2 @@
+// The kernel of the board is not Debian's, so its security updates come from its maker
+Unattended-Upgrade::Origins-Pattern { "site=archive.raspberrypi.com"; };

@@ -1,0 +1,11 @@
+[Unit]
+Description=Remove the account of the first setup
+ConditionPathExists=/etc/pipit/setup-done
+After=local-fs.target
+Before=greetd.service systemd-user-sessions.service
+[Service]
+Type=oneshot
+ExecStart=-/usr/sbin/userdel -r setup
+ExecStart=/bin/rm -f /etc/pipit/setup-done
+[Install]
+WantedBy=graphical.target

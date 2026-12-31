@@ -1,0 +1,7 @@
+Package: *
+Pin: origin archive.raspberrypi.com
+Pin-Priority: -1
+
+Package: raspi-firmware firmware-brcm80211 bluez-firmware /-rpi-(v8|2712)$/
+Pin: origin archive.raspberrypi.com
+Pin-Priority: 990

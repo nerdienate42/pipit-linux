@@ -1,9 +1,10 @@
 #!/bin/bash
-# Builds the Pipit Linux ISOs. Run as root on Debian 13 (trixie), amd64.
-#   ./build.sh [amd64|arm64|all] [stage]      default: amd64, every stage
+# Builds the Pipit Linux ISOs, and the image for the Raspberry Pi. Run as root on Debian 13 (trixie), amd64.
+#   ./build.sh [amd64|arm64|pi|all] [stage]      default: amd64, every stage. pi uses what arm64 left behind
 # Stages: base     (re)create the Debian base and the compiler environment
 #         desktop  compile the Perch desktop into a .deb
 #         iso      repackage the last assembled system
+#         image    (pi) repackage the last assembled system
 # Without a stage, a cached base is reused. arm64 is built through qemu-user emulation.
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
@@ -29,7 +30,7 @@ select_arch() {
 
 need_tools() {
   local miss=()
-  for t in gpg mmdebstrap mksquashfs xorriso mformat mcopy; do command -v $t >/dev/null || miss+=($t); done
+  for t in gpg mmdebstrap mksquashfs xorriso mformat mcopy sfdisk mkfs.ext4; do command -v $t >/dev/null || miss+=($t); done
   if [ "$ARCH" = arm64 ] && [ "$(uname -m)" != aarch64 ]; then
     [ -e /proc/sys/fs/binfmt_misc/qemu-aarch64 ] || miss+=(qemu-user-binfmt)
   fi
@@ -192,14 +193,85 @@ build_iso() {
   ls -lh "$ISO"
 }
 
+# ---- Raspberry Pi: Debian for ARM with the kernel and the firmware of the board's maker, as an image to write on a card
+build_pi_root() {
+  say "Assembling the system for the Raspberry Pi"
+  local R=$PI/root S=$WORK/base
+  mkdir -p "$PI"; rm -rf --one-file-system "$R"; cp -a "$S" "$R"
+  cp /etc/resolv.conf "$R/etc/resolv.conf"
+  open_root "$R"
+  printf '#!/bin/sh\nexit 101\n' > "$R/usr/sbin/policy-rc.d"; chmod 755 "$R/usr/sbin/policy-rc.d"
+  # What only the ISO or other computers need
+  in_chroot "$R" sh -ec "dpkg-query -f '\${Package} \${Status}\n' -W 'linux-image-*' 'grub-*' 'shim-*' 'live-boot*' efibootmgr os-prober mokutil spice-vdagent firmware-amd-graphics firmware-iwlwifi 2>/dev/null |
+    awk '/ installed$/ {print \$1}' | xargs dpkg --purge --force-depends >/dev/null"
+  rm -rf "$R"/boot/* "$R"/lib/modules/*
+  cp -r --no-preserve=ownership image/pi/. "$R/"
+  mkdir -p "$R/boot/firmware"; cp image/pi-config.txt "$R/boot/firmware/config.txt"
+  in_chroot "$R" sh -ec 'apt-get -qq update; apt-get -qq -y -o APT::Install-Recommends=false --allow-downgrades install raspi-firmware firmware-brcm80211 bluez-firmware linux-image-rpi-v8 linux-image-rpi-2712 >/dev/null'
+  cp "$WORK"/sdk/build/*.deb "$R/tmp/"
+  in_chroot "$R" sh -c 'dpkg -i /tmp/*.deb && rm /tmp/*.deb && apt-get check -qq'
+  cp -r --remove-destination --no-preserve=ownership image/overlay/. "$R/"
+  sed -i "s/@VERSION@/$VERSION/g" "$R/etc/issue"
+  [ -z "$REPO_URL" ] || in_chroot "$R" /usr/lib/perch/admin source "$REPO_URL"
+  install -m755 image/configure.sh "$R/tmp/configure.sh"
+  in_chroot "$R" /tmp/configure.sh
+  in_chroot "$R" systemctl enable pipit-grow pipit-setup-end >/dev/null 2>&1
+  in_chroot "$R" dpkg-query -W > "$PI/packages"
+  close_root "$R"
+  rm -f "$R/usr/sbin/policy-rc.d" "$R/usr/share/applications/perch-install.desktop"
+  rm -rf "$R"/tmp/* "$R"/var/tmp/* "$R"/var/cache/apt/*.bin "$R"/var/cache/apt/archives/*.deb \
+         "$R"/var/lib/apt/lists/*_* "$R"/var/log/*.log "$R"/var/log/apt/* "$R"/var/cache/debconf/*-old
+  rm -f "$R/etc/resolv.conf"
+  touch -d yesterday "$R/usr"; touch "$R/etc/.updated" "$R/var/.updated"
+  : > "$R/etc/machine-id"; rm -f "$R/var/lib/dbus/machine-id"
+  for f in kernel8.img kernel_2712.img initramfs8 initramfs_2712 bcm2710-rpi-3-b.dtb bcm2711-rpi-4-b.dtb bcm2712-rpi-5-b.dtb overlays/vc4-kms-v3d.dtbo start4.elf; do
+    [ -s "$R/boot/firmware/$f" ] || { echo "Missing on the boot partition: $f"; exit 1; }
+  done
+  du -shx "$R"
+}
+
+build_pi_image() {
+  local R=$PI/root IMG=$OUT/pipit-linux-$VERSION-raspberry-pi.img ROOTID BOOTID B=512 M
+  say "Writing $IMG.xz"
+  mkdir -p "$OUT"; rm -f "$IMG" "$IMG.xz" "$PI"/*.img
+  ROOTID=$(cat /proc/sys/kernel/random/uuid); BOOTID=$(od -An -N4 -tx4 /dev/urandom | tr -d ' ' | tr a-f A-F)
+  printf 'UUID=%s /              ext4 noatime,errors=remount-ro 0 1\nUUID=%s /boot/firmware vfat umask=0077                 0 2\n' "$ROOTID" "${BOOTID:0:4}-${BOOTID:4}" > "$R/etc/fstab"
+  echo "console=tty1 root=UUID=$ROOTID rootfstype=ext4 fsck.repair=yes rootwait quiet splash loglevel=3 vt.global_cursor_default=0 plymouth.ignore-serial-consoles" > "$R/boot/firmware/cmdline.txt"
+  mformat -C -i "$PI/boot.img" -T $((B * 2048)) -h 255 -s 63 -F -N "$BOOTID" -v PIPIT-BOOT ::
+  mcopy -s -m -i "$PI/boot.img" "$R"/boot/firmware/* ::
+  # The file system starts small and takes the whole card at the first start
+  mkdir -p "$PI/empty"; M=$(($(du -smx --exclude=boot/firmware "$R" | cut -f1) * 108 / 100 + 500))
+  mv "$R/boot/firmware" "$PI/firmware"; mkdir "$R/boot/firmware"
+  mkfs.ext4 -qF -L pipit -U "$ROOTID" -m 1 -d "$R" "$PI/root.img" "${M}M"
+  rmdir "$R/boot/firmware"; mv "$PI/firmware" "$R/boot/firmware"
+  truncate -s $((B + M + 5))M "$IMG"
+  printf 'label: dos\nstart=4MiB, size=%sMiB, type=c, bootable\nstart=%sMiB, type=83\n' $B $((B + 4)) | sfdisk -q "$IMG"
+  dd if="$PI/boot.img" of="$IMG" bs=1M seek=4 conv=notrunc,sparse status=none
+  dd if="$PI/root.img" of="$IMG" bs=1M seek=$((B + 4)) conv=notrunc,sparse status=none
+  rm -f "$PI"/*.img
+  xz -T0 -6 "$IMG"
+  (cd "$OUT" && sha256sum "$(basename "$IMG").xz" | tee "$(basename "$IMG").xz.sha256")
+  cp "$PI/packages" "${IMG%.img}.packages"
+  ls -lh "$IMG.xz"
+}
+
 run() {
+  if [ "$1" = pi ]; then
+    select_arch arm64; need_tools; PI=$TOP/pi
+    case ${2:-} in
+      image) build_pi_image ;;
+      '') [ -d "$WORK/base/usr" ] || build_base; ls "$WORK"/sdk/build/*_${VERSION}_*.deb >/dev/null 2>&1 || build_desktop; build_pi_root; build_pi_image ;;
+      *) sed -n '2,9p' "$0"; exit 1 ;;
+    esac
+    return
+  fi
   select_arch "$1"; need_tools
   case ${2:-} in
     base) build_base ;;
     desktop) build_desktop ;;
     iso) build_iso ;;
     '') [ -d "$WORK/sdk/usr" ] || build_base; build_desktop; build_root; build_iso ;;
-    *) sed -n '2,8p' "$0"; exit 1 ;;
+    *) sed -n '2,9p' "$0"; exit 1 ;;
   esac
 }
-if [ "${1:-amd64}" = all ]; then run amd64 "${2:-}"; run arm64 "${2:-}"; else run "${1:-amd64}" "${2:-}"; fi; exit  # on one line, so this file may change while it runs
+if [ "${1:-amd64}" = all ]; then run amd64 "${2:-}"; run arm64 "${2:-}"; run pi; else run "${1:-amd64}" "${2:-}"; fi; exit  # on one line, so this file may change while it runs

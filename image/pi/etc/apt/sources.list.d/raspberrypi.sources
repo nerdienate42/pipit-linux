@@ -1,0 +1,7 @@
+# The kernel and the firmware of the board. Everything else is Debian, see preferences.d/raspberrypi.
+Types: deb
+URIs: http://archive.raspberrypi.com/debian/
+Suites: trixie
+Components: main
+Architectures: arm64
+Signed-By: /usr/share/keyrings/raspberrypi-archive-keyring.pgp
