@@ -207,7 +207,7 @@ build_pi_root() {
   rm -rf "$R"/boot/* "$R"/lib/modules/*
   cp -r --no-preserve=ownership image/pi/. "$R/"
   mkdir -p "$R/boot/firmware"; cp image/pi-config.txt "$R/boot/firmware/config.txt"
-  in_chroot "$R" sh -ec 'apt-get -qq update; apt-get -qq -y -o APT::Install-Recommends=false --allow-downgrades install raspi-firmware firmware-brcm80211 bluez-firmware linux-image-rpi-v8 linux-image-rpi-2712 >/dev/null'
+  in_chroot "$R" sh -ec 'apt-get -qq update; apt-get -qq -y -o APT::Install-Recommends=false --allow-downgrades install raspi-firmware firmware-brcm80211 bluez-firmware linux-image-rpi-v8 linux-image-rpi-2712 >/dev/null; apt-get -qq -y --purge autoremove >/dev/null'
   cp "$WORK"/sdk/build/*.deb "$R/tmp/"
   in_chroot "$R" sh -c 'dpkg -i /tmp/*.deb && rm /tmp/*.deb && apt-get check -qq'
   cp -r --remove-destination --no-preserve=ownership image/overlay/. "$R/"

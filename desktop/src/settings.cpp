@@ -949,6 +949,8 @@ class Settings : public View {
     string os = "Linux", debian = trim(readFile("/etc/debian_version")), cpu = "Unknown", mem;
     for (auto& l : split(readFile("/etc/os-release"), '\n')) if (l.rfind("PRETTY_NAME=", 0) == 0) { os = l.substr(12); os.erase(std::remove(os.begin(), os.end(), '"'), os.end()); }
     for (auto& l : split(readFile("/proc/cpuinfo"), '\n')) if (l.rfind("model name", 0) == 0) { cpu = trim(l.substr(l.find(':') + 1)); break; }
+    const char* what = "Processor";
+    if (cpu == "Unknown") if (string m = readFile("/proc/device-tree/model").c_str(); !m.empty()) { cpu = m; what = "Model"; }  // boards such as the Raspberry Pi. The file ends with a zero byte
     for (auto& l : split(readFile("/proc/meminfo"), '\n')) if (l.rfind("MemTotal:", 0) == 0) mem = humanMemory(atof(l.c_str() + 9) * 1024);
     c.text(os, {r.x, r.y + 96, r.w, 32}, t.ink, {21, true, false, false, 0});
     c.text(string("Perch desktop ") + PERCH_VERSION, {r.x, r.y + 126, r.w, 22}, t.dim, {13, false, false, false, 0});
@@ -959,7 +961,7 @@ class Settings : public View {
     snprintf(b, sizeof b, "%d h %d min", int(up / 3600), int(up / 60) % 60);
     struct statvfs fs;
     string disk = statvfs("/", &fs) ? "" : humanSize(double(fs.f_bavail) * fs.f_frsize) + " free";
-    vector<std::pair<string, string>> rows{{"Based on", "Debian " + debian}, {"Kernel", u.release}, {"Architecture", !strcmp(u.machine, "x86_64") ? "AMD64" : !strcmp(u.machine, "aarch64") ? "ARM64" : u.machine}, {"Processor", cpu}, {"Graphics", graphics()},
+    vector<std::pair<string, string>> rows{{"Based on", "Debian " + debian}, {"Kernel", u.release}, {"Architecture", !strcmp(u.machine, "x86_64") ? "AMD64" : !strcmp(u.machine, "aarch64") ? "ARM64" : u.machine}, {what, cpu}, {"Graphics", graphics()},
       {"Memory", mem}, {liveSession() ? "Room for changes" : "Storage", disk}, {"Computer name", u.nodename}, {"Running for", b}};
     double y = r.y + 164;
     card(c, {r.x, y, r.w, double(rows.size()) * 34});

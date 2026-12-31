@@ -22,6 +22,8 @@ rm -f /etc/apt/sources.list.d/0000* /etc/apt/apt.conf.d/99mmdebstrap
 printf 'needs_root_rights=auto\nallowed_users=console\n' > /etc/X11/Xwrapper.config
 ln -sf /usr/share/zoneinfo/Etc/UTC /etc/localtime
 sed "s/^user = \"pipit\"/user = \"$live\"/" /usr/share/perch/greetd-live.toml > /etc/greetd/config.toml
+# The setup comes back should it ever end early: there is nobody else who could log in
+[ $live = pipit ] || sed -i 's|start-greeter"|start-session"|; s|^user = "_greetd"|user = "setup"|' /etc/greetd/config.toml
 systemctl enable NetworkManager systemd-timesyncd greetd >/dev/null 2>&1
 systemctl set-default graphical.target >/dev/null 2>&1
 # Nothing here runs on a schedule in a live session
