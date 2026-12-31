@@ -261,8 +261,16 @@ static bool appArt(Canvas& c, const string& n) {
     tile(c, rgb(0x3A3C48), rgb(0x15161D), true);
     c.fill({4.4, 4.4, 15.2, 15.2}, night ? rgb(0xDDE0EA) : rgb(0xFFFFFF), 7.6);
     for (int i = 0; i < 12; i++) { double a = i * M_PI / 6, q = i % 3 ? 6.4 : 6.0; c.line(12 + q * std::sin(a), 12 - q * std::cos(a), 12 + 6.8 * std::sin(a), 12 - 6.8 * std::cos(a), rgb(0x3A3C48, i % 3 ? 0.55 : 1), 0.5); }
-    penLine(c, "M12 12 L9.2 9.2 M12 12 L15.6 9.6", rgb(0x1D1E26), 1.0);
-    penLine(c, "M11 13.4 L14.2 17", rgb(0xFF7A2E), 0.55);
+    time_t now = time(nullptr);  // the real time; whoever shows the icon draws it again each minute
+    tm t = *localtime(&now);
+    auto hand = [&](double turn, double len, double wide) {
+      double a = turn * 2 * M_PI;
+      cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+      c.line(12, 12, 12 + len * std::sin(a), 12 - len * std::cos(a), rgb(0x1D1E26), wide);
+      cairo_set_line_cap(cr, CAIRO_LINE_CAP_BUTT);
+    };
+    hand((t.tm_hour % 12 + t.tm_min / 60.0) / 12, 3.7, 1.15);
+    hand(t.tm_min / 60.0, 5.7, 0.85);
     c.fill({11.2, 11.2, 1.6, 1.6}, rgb(0xFF7A2E), 0.8);
   } else if (n == "perch-calendar") {
     tile(c, night ? rgb(0x4A4C5A) : rgb(0xFFFFFF), night ? rgb(0x22232D) : rgb(0xE8EAF1), true);

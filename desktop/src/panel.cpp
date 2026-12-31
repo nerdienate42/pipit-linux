@@ -3,6 +3,7 @@
 #include "bluetooth.h"
 #include "network.h"
 #include "notices.h"
+#include "packages.h"
 #include "picture.h"
 #include "power.h"
 #include "sounds.h"
@@ -1004,19 +1005,18 @@ int main() {
   notices.start();
   pad.uninstall = [&](const Leaving& l) {
     if (!l.why.empty()) return bar.confirm.ask(l.name + " stays", l.why, "OK", std::function<void()>());
-    string more = l.others.empty() ? "Your documents and settings stay." : "This also removes " + (l.others.size() > 2 ? std::to_string(l.others.size()) + " packages that need it" : l.others[0] + (l.others.size() > 1 ? " and " + l.others[1] : "")) + ".";
-    bar.confirm.ask("Uninstall " + l.name + "?", more, "Uninstall", [&, l] {
+    bar.confirm.ask("Uninstall " + l.name + "?", goingToo(l.others), "Uninstall", [&, l] {
       auto done = [&, l](string o, int st) {
-        if (st && (o.find("askpass") != string::npos || o.find("password") != string::npos)) return;
+        if (st && !l.package.empty() && taskTrouble(o).empty()) return;
         Notice n;
         n.app = "perch-store"; n.icon = "bag"; n.title = st ? l.name + " could not be uninstalled" : l.name + " was uninstalled";
-        if (st) n.text = o.find("sudoers") != string::npos || o.find("may not run") != string::npos ? "Only an administrator can do this." : "Details are in /run/perch-app/log.";
+        if (st) n.text = l.package.empty() ? "Its entry could not be deleted." : taskTrouble(o);
         state.apps = installedApps();
         notices.add(n, 0);
         readTasks(); dock.rebuild(); bar.redraw();
       };
       if (l.package.empty()) { bool bad = remove(l.file.c_str()) != 0; return done("", bad); }
-      app.exec({"env", "PERCH_REASON=Uninstall " + l.name, "SUDO_ASKPASS=/usr/bin/perch-askpass", "sudo", "-A", "/usr/lib/perch/admin", "app-remove", l.package}, done);
+      app.exec(appTask("Uninstall " + l.name, "app-remove", l.package), done);
     });
   };
   // Runs every few seconds: redraw only what is new, an idle desktop must cost nothing
@@ -1090,7 +1090,7 @@ int main() {
     if (long n = apps(); n != a && !pad.visible) { a = n; state.apps = installedApps(); refresh(); }
   }, true);
   // Tick on the minute
-  std::function<void()> tick = [&] { bar.redraw(); ringer.check(); app.timer(int(60 - time(nullptr) % 60) * 1000 + 50, tick); };
+  std::function<void()> tick = [&] { bar.redraw(); dock.redraw(); if (pad.visible) pad.redraw(); ringer.check(); app.timer(int(60 - time(nullptr) % 60) * 1000 + 50, tick); };
   tick();
   return app.run();
 }

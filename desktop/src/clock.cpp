@@ -113,7 +113,7 @@ class Clock : public View {
       dial(c, r.x + 36, r.y + 32, 22, s, g.tm_hour < 6 || g.tm_hour >= 19, false);
       c.text(city(v[i]), {r.x + 74, r.y + 11, r.w - 230, 22}, t.ink, {14.5, true});
       long d = off - l.tm_gmtoff;
-      string diff = d == 0 ? "The same time" : (d > 0 ? "+" : "−") + std::to_string(std::labs(d) / 3600) + (d % 3600 ? ":" + string(std::labs(d) % 3600 / 60 < 10 ? "0" : "") + std::to_string(std::labs(d) % 3600 / 60) : "") + (std::labs(d) == 3600 ? " hour" : " hours");
+      string diff = d == 0 ? "the same time" : (d > 0 ? "+" : "−") + std::to_string(std::labs(d) / 3600) + (d % 3600 ? ":" + string(std::labs(d) % 3600 / 60 < 10 ? "0" : "") + std::to_string(std::labs(d) % 3600 / 60) : "") + (std::labs(d) == 3600 ? " hour" : " hours");
       string day = g.tm_yday == l.tm_yday ? "Today" : (g.tm_year * 366 + g.tm_yday > l.tm_year * 366 + l.tm_yday) ? "Tomorrow" : "Yesterday";
       c.text(day + ", " + diff, {r.x + 74, r.y + 33, r.w - 230, 20}, t.dim, {12.5});
       bool hot = hovering(r);

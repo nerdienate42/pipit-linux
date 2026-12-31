@@ -11,15 +11,7 @@ void findPackage(const DesktopApp& a, std::function<void(Leaving)> f) {
     l.package = o.substr(0, c);
     if (size_t k = l.package.find(','); k != string::npos) l.package.resize(k);
     if (l.package == "perch-desktop") { l.why = "It is a part of Pipit."; return f(l); }
-    app.exec({"env", "LC_ALL=C", "apt-get", "-s", "remove", l.package}, [l, f](string o, int st) mutable {
-      if (st) l.why = "The package manager could not work out how to remove it.";
-      for (auto& s : split(o, '\n')) if (s.rfind("Remv ", 0) == 0) {
-        string p = split(s, ' ')[1];
-        if (p == "perch-desktop" || p == "pipit-base") l.why = "Pipit needs it.";
-        else if (p != l.package) l.others.push_back(p);
-      }
-      f(l);
-    });
+    whatGoes(l.package, [l, f](vector<string> others, string why) mutable { l.others = others; l.why = why; f(l); });
   });
 }
 
