@@ -80,7 +80,7 @@ shares)
     *LOGON_FAILURE*|*ACCESS_DENIED*|*WRONG_PASSWORD*) die "The user name or password is not right" ;;
     *) die "$2 did not say what it offers" ;;
   esac
-  grep '^Disk|' <<< "$out" | cut -d'|' -f2,3 | grep -v '^[^|]*\$|'; exit 0 ;;
+  grep '^Disk|' <<< "$out" | cut -d'|' -f2,3 | grep -vE '^([^|]*\$|sysvol|netlogon)\|'; exit 0 ;;  # not the ones for administration
 mount)
   server_ok "${2:-}"; share_ok "${3:-}"; answer
   mount_it "$2" "$3" || exit 1
