@@ -32,6 +32,40 @@ SHA256: d607564e40359e934d599159ad7bc23f3cbe77eaee01cb16cb97a475f7b0ee82
 SHA512: dd38e7bec86fead7d68db3c992f4a3991d37deaa758f5ab900f2a3e2bb0574165188c320c7574cf4f78f665265b01724f5aa9358f0f961d4348e1998ce931555
 Description: Perch, a small desktop environment for X11
 
+Package: perch-desktop
+Architecture: amd64
+Version: 0.1.4
+Priority: optional
+Section: x11
+Maintainer: Pipit Linux <root@localhost>
+Installed-Size: 7664
+Depends: fonts-inter, fonts-jetbrains-mono, x11-xserver-utils, x11-xkb-utils, libgl1, libegl1, libgles2, libc6 (>= 2.38), libcairo2 (>= 1.10.0), libepoxy0 (>= 1.5.2), libgcc-s1 (>= 3.4), libgdk-pixbuf-2.0-0 (>= 2.31.1), libglib2.0-0t64 (>= 2.52.0), libmpv2 (>= 0.29), libpam0g (>= 0.99.7.1), libpango-1.0-0 (>= 1.18.0), libpangocairo-1.0-0 (>= 1.22.0), libpoppler-glib8t64 (>= 0.18.0), libstdc++6 (>= 13), libsystemd0 (>= 243), libx11-6 (>= 2:1.2.99.901), libxcomposite1 (>= 1:0.4.6), libxdamage1 (>= 1:1.1), libxext6, libxfixes3 (>= 1:4.0.1), libxi6 (>= 2:1.2.99.4), libxrandr2 (>= 2:1.5.0), libxss1
+Recommends: greetd, xinit, network-manager, wireplumber, udisks2, brightnessctl
+Filename: ./perch-desktop_0.1.4_amd64.deb
+Size: 3583442
+MD5sum: 54e4605083dd02755f8f95cf818bdf07
+SHA1: 0c5d56c03226aa30bb76d74b95f0268c32985835
+SHA256: 8e6d11ed51ac71e152b5ded319b8e93a90eff0b2ee0b12dfea50c6b178742798
+SHA512: d70fc7ab5c9e784a75700774c50a8026ec057c2e14b0bba428ae709ca42b3e98960e788fb7de03734f8f5174c111e35fc1711d724af77a01ab1b2a29ba3f5e61
+Description: Perch, a small desktop environment for X11
+
+Package: perch-desktop
+Architecture: arm64
+Version: 0.1.4
+Priority: optional
+Section: x11
+Maintainer: Pipit Linux <root@localhost>
+Installed-Size: 6815
+Depends: fonts-inter, fonts-jetbrains-mono, x11-xserver-utils, x11-xkb-utils, libgl1, libegl1, libgles2, libc6 (>= 2.38), libcairo2 (>= 1.10.0), libepoxy0 (>= 1.5.2), libgcc-s1 (>= 3.0), libgdk-pixbuf-2.0-0 (>= 2.31.1), libglib2.0-0t64 (>= 2.52.0), libmpv2 (>= 0.29), libpam0g (>= 0.99.7.1), libpango-1.0-0 (>= 1.18.0), libpangocairo-1.0-0 (>= 1.22.0), libpoppler-glib8t64 (>= 0.18.0), libstdc++6 (>= 13), libsystemd0 (>= 243), libx11-6 (>= 2:1.2.99.901), libxcomposite1 (>= 1:0.4.6), libxdamage1 (>= 1:1.1), libxext6, libxfixes3 (>= 1:4.0.1), libxi6 (>= 2:1.2.99.4), libxrandr2 (>= 2:1.5.0), libxss1
+Recommends: greetd, xinit, network-manager, wireplumber, udisks2, brightnessctl
+Filename: ./perch-desktop_0.1.4_arm64.deb
+Size: 3165252
+MD5sum: 272e5ab9fc5bdf0bedf7e534c194b82b
+SHA1: a76fac85975bfbeaed6e16f03c0a066684ec887b
+SHA256: 29b837bc6e8c7686509b7e0b7d3ecce7b6db8ae059d2556db61cfd9161fe1d8f
+SHA512: 3165e65debbef41a02b2ce2aaa8435520ab9ac9847625503a1a71fb5c55eea10135b32ddaac0bb307c4fd6d9bdd199e2d88a4ceb38392b218a41dcc1dcbdacab
+Description: Perch, a small desktop environment for X11
+
 Package: pipit-base
 Architecture: all
 Version: 0.1.3
@@ -45,6 +79,23 @@ MD5sum: fe01b7f6620ab53e50b477bcbc7de072
 SHA1: 2727f3007947c70d091d53edf14e6b956130e093
 SHA256: aa010b1140e227929b498746b890916ee2a495a1e0054d9038a70effe2059666
 SHA512: e7e2970022f8dbc3b94d04a7d4490b19482c21358d9b0d75681604fe3830f4811efbf8d8e3c93ae340a71de01a8c8b768ec1638da4b4a515e7777c06d9b0f7d0
+Description: Pipit Linux
+ Depends on everything a Pipit system is made of and holds its settings, so that
+ programs and settings added in a later version arrive as an ordinary update.
+
+Package: pipit-base
+Architecture: all
+Version: 0.1.4
+Priority: optional
+Section: metapackages
+Maintainer: Pipit Linux <root@localhost>
+Depends: perch-desktop, firmware-ath9k-htc, firmware-carl9170, firmware-libertas, firmware-zd1211, firmware-ti-connectivity, bluez-firmware, b43-fwcutter, bzip2, wget, pciutils, usbmuxd, wireguard-tools, linux-sysctl-defaults, plymouth, initramfs-tools, greetd, curl, network-manager, wpasupplicant, udisks2, polkitd, sudo, xinit, xserver-xorg-core, xserver-xorg-input-libinput, pipewire, pipewire-pulse, pipewire-alsa, wireplumber, libspa-0.2-bluetooth, bluez, rfkill, unattended-upgrades, ufw, cups, cups-client, cups-filters, ipp-usb, avahi-daemon, libnss-mdns, sane-utils, sane-airscan, printer-driver-gutenprint, printer-driver-brlaser, printer-driver-splix, webp-pixbuf-loader, heif-gdk-pixbuf, librsvg2-common, fonts-inter, fonts-jetbrains-mono, fonts-noto-core, fonts-noto-cjk, fonts-noto-color-emoji
+Filename: ./pipit-base_0.1.4_all.deb
+Size: 495104
+MD5sum: a6fdbb93947122345bb0a484e260fddb
+SHA1: c2f3c733a1ebfd5bf726fc4c58a012973380e26f
+SHA256: 3000f645b68e623c4ff0ddc4be17b953dceaa6219b6335795dc6d9555729fda9
+SHA512: 481a71028ee8e0e4c729fbc3df8c85f01fc57865c1ec70d0235b3512e07b919705e3787059b2c007c4c7d212c0f6f9db378921d1e2cf8cc7358510997e8486ce
 Description: Pipit Linux
  Depends on everything a Pipit system is made of and holds its settings, so that
  programs and settings added in a later version arrive as an ordinary update.

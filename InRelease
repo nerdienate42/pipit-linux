@@ -3,26 +3,26 @@ Hash: SHA512
 
 Architectures: amd64 arm64
 Codename: trixie
-Date: Wed, 30 Dec 2026 23:32:51 +0000
+Date: Thu, 31 Dec 2026 07:37:23 +0000
 Label: Pipit
 Origin: Pipit
 Suite: stable
 MD5Sum:
- 57451087fab8536f86cfb3cb5485c3e8             3623 Packages
- 75401d5a243024f1f35ff95db2dc7548             1504 Packages.gz
+ 3c0bbf746fabdb102c90a9ab083b282d             7588 Packages
+ b651db9cb6629ea46b2c17248754a18a             2249 Packages.gz
 SHA1:
- 1eaaa025a582d402209c87a2b5e61ca06542d58f             3623 Packages
- a0c8a9e42ec215756dfcfca9d8ab5ed5ed92662a             1504 Packages.gz
+ ebaca977b332d1985a11a6dd75921e648da0bb1d             7588 Packages
+ 5713d944778f0fea4fcdf437e1b95d5114762009             2249 Packages.gz
 SHA256:
- 7677482f094bb453c1a47717d09da98cb26b52e8688900a34278bc4356962d3d             3623 Packages
- 2f887cd88c8969f28dd0cf95acce9d84366016f2696855080ef374f18691b641             1504 Packages.gz
+ 06ee1660e6090d65f43f044716e6bb34f945e3b9b40b3ef3c35580eb5958b5ba             7588 Packages
+ c99f45fd190382e655da2b7272c694c33e342a836c3777c85899e80d3289632e             2249 Packages.gz
 SHA512:
- bad24f367bdb5d9b4f1b9bf94485667e3014dcbe98e7d0614e5ad3bb6f73f5a601845a7c3758c51195483ed5d88bc3aaf39bbed01f1431d782eb5469dc4ef70e             3623 Packages
- 88c01aeca47eb218b03891d78b86684f513e7bbf91ea353ab137a58bfd5b8827c46e94a8ce89582adb61efdeb9ad4601502191a6ca537b6bbe82331aa209fb39             1504 Packages.gz
+ d9231c40160020fe428e8d544a1a231bda6bffcb8a7efd7a065e54f2d22321c64cb925d70d1360bbaaa3820904faaaf2adf6c46c886aa05e919fdc3555b5b0dc             7588 Packages
+ c78762b7196987ac9b359acb17110fa7bb7ff32699a51c927ab5b68306538191ea5816e79b22b3e0a123ae426c93ec73c9631d3e904a339e34b568a37222bbbb             2249 Packages.gz
 -----BEGIN PGP SIGNATURE-----
 
-iHUEARYKAB0WIQRoh/uj5h8Fgu4fP0CabBRH7ktxzgUCazWUowAKCRCabBRH7ktx
-zqkRAQCAAIl/zVQxbapjijzB9Nd5BVsLJ8bbO3/foJnNm5Sa/wEAgklmGwez4tO+
-1nj23RG6wbsZ2ZbzV2m2UYSjAiM2ZAQ=
-=Dfud
+iHUEARYKAB0WIQRoh/uj5h8Fgu4fP0CabBRH7ktxzgUCazYGMwAKCRCabBRH7ktx
+znmSAQDF42eSc3QvnoN/qLRXwSW5u3YbYowwB3Net3CvIUFFKQEA29J3+crrLQ/A
+uTHZN/Pd6Ux9ypWz5jvNax41qh3x4AY=
+=mXgi
 -----END PGP SIGNATURE-----
