@@ -1,6 +1,7 @@
 #!/bin/bash
 # Installs the running live system. Run as root by perch-install.
 # Reads key=value lines from standard input: disk, mode, place, fullname, user, password, host, zone, layout, variant.
+#   updates=1   brings everything up to date from the internet, as far as there is a connection
 #   firefox=1   fetches Firefox from Mozilla if there is an internet connection; without one it comes at its first start
 #   mode=disk   ERASES the whole disk
 #   mode=free   uses the unpartitioned space that starts at sector "place"; nothing is erased
@@ -103,19 +104,19 @@ limits() {  # sets low and high, in bytes, for the size of partition $1
       ;;
     ntfs)
       info=$(ntfsresize --info --force --no-progress-bar "$1" 2>&1) || fail "$(ntfs_trouble "$info")"
-      # Refuses what Windows left unfinished. Its own resizing also asks Windows for a check, which must not stop a second change.
+      # Refuses what the other system left unfinished. Its own resizing also asks for a check there, which must not stop a second change.
       grep -qxs "$(field UUID "$1")" $RESIZED || ntfsresize --info --no-progress-bar "$1" >/dev/null 2>&1 || fail "$(ntfs_trouble "$info")"
       low=$(echo "$info" | sed -n 's/^You might resize at \([0-9]*\) bytes.*/\1/p'); [ -n "$low" ] || { echo "$info" | grep -q 'volume is full' && low=$size || fail "$(ntfs_trouble "$info")"; } ;;
     "") fail "It is not formatted. Delete it and make a new one instead." ;;
-    BitLocker) fail "It is encrypted with BitLocker. Shrink it in Windows (Disk Management)." ;;
+    BitLocker) fail "It is encrypted. Shrink it in the system that uses it." ;;
     *) fail "The format $n cannot change its size here." ;;
   esac
   low=$((low + low / 20 + 64 * 1048576)); [ $low -le $size ] || low=$size   # a little air
 }
 ntfs_trouble() {
   case $1 in
-    *hibernat*|*unclean*|*inconsisten*|*chkdsk*|*dirty*|*scheduled*) echo "Windows was not fully shut down, or wants to check this partition. Start Windows, hold Shift while clicking Shut Down, then try again." ;;
-    *) echo "This Windows partition cannot be read safely. Check it in Windows first." ;;
+    *hibernat*|*unclean*|*inconsisten*|*chkdsk*|*dirty*|*scheduled*) echo "The system that uses this partition was not fully shut down, or wants to check it. Start it, shut it down completely, then try again." ;;
+    *) echo "This partition cannot be read safely. Check it in the system that uses it first." ;;
   esac
 }
 
@@ -221,7 +222,7 @@ if [ "${1:-}" = --places ]; then
     parts=$(lsblk -nrpo NAME,TYPE "$d" | awk '$2=="part"{print $1}' | sort -V)
     holds=
     for p in $parts; do
-      n=$(lsblk -dno LABEL "$p"); f=$(lsblk -dno FSTYPE "$p"); [ -n "$n" ] || { [ "$f" = ntfs ] && n="Windows files" || n=$f; }
+      n=$(lsblk -dno LABEL "$p"); f=$(lsblk -dno FSTYPE "$p"); [ -n "$n" ] || { [ "$f" = ntfs ] && n="Another system's files" || n=$f; }
       [ -n "$n" ] && holds+="${holds:+, }$n"
     done
     [ -n "$parts" ] || holds=$(lsblk -dno FSTYPE "$d")
@@ -249,7 +250,7 @@ if [ "${1:-}" = --places ]; then
       [ "$(lsblk -nro NAME "$p" | wc -l)" = 1 ] || why="It is in use by a volume group or an encrypted disk"
       [ "$size" -ge $LEAST ] || why="Too small, 8 GB are needed"
       n=$(lsblk -dno LABEL "$p"); f=$(lsblk -dno FSTYPE "$p")
-      printf 'place\tpart\t%s\t%s\t%s\t%s\n' "$p" "$size" "${n:-$( [ "$f" = ntfs ] && echo "Windows files" || echo "$f")}" "$why"
+      printf 'place\tpart\t%s\t%s\t%s\t%s\n' "$p" "$size" "${n:-$( [ "$f" = ntfs ] && echo "Another system's files" || echo "$f")}" "$why"
     done
   done
   exit 0
@@ -422,7 +423,6 @@ GRUB_DISTRIBUTOR=Pipit
 GRUB_CMDLINE_LINUX_DEFAULT="quiet loglevel=3 vt.global_cursor_default=0"
 GRUB_CMDLINE_LINUX=""
 GRUB_DISABLE_OS_PROBER=true
-GRUB_TERMINAL=console
 G
 # Beside another system, the menu offers both and waits a little longer
 [ $mode = disk ] || sed -i 's/^GRUB_TIMEOUT=.*/GRUB_TIMEOUT=5/; s/^GRUB_DISABLE_OS_PROBER=.*/GRUB_DISABLE_OS_PROBER=false/' $T/etc/default/grub
@@ -458,24 +458,43 @@ in_target update-initramfs -c -k "$version" >/dev/null 2>&1 || fail "The boot fi
 # The networks joined during the installation are known afterwards too
 if ls /etc/NetworkManager/system-connections/*.nmconnection >/dev/null 2>&1; then cp -a /etc/NetworkManager/system-connections/*.nmconnection $T/etc/NetworkManager/system-connections/; fi
 
-# ---- Firefox. Nothing here may spoil the installation
+# ---- From the internet: updates, Firefox. Nothing here may spoil the installation
+patience="-o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=2 -o APT::Install-Recommends=false -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold"
+fetch() {  # from percent $1 on, $2 percents wide, called $3: downloads what the apt command after it needs
+  local from=$1 wide=$2 what=$3; shift 3
+  timeout 1800 chroot $T /usr/bin/env -i PATH=$PATH LC_ALL=C.UTF-8 apt-get $patience -y -o APT::Status-Fd=1 --download-only "$@" | while IFS=: read -r kind _ percent _; do
+    [ "$kind" != dlstatus ] || step $((from + ${percent%%.*} * wide / 100)) "$what"
+  done
+}
+get_updates() {
+  fetch 81 3 "Downloading updates" --with-new-pkgs upgrade || return 1
+  step 84 "Installing updates"
+  in_target apt-get $patience -y --no-download --with-new-pkgs upgrade || { in_target dpkg --configure -a; return 1; }
+  # A new kernel brings its own start files; without them the old one stays the only choice
+  for k in $(ls $T/lib/modules); do
+    [ ! -e "$T/boot/vmlinuz-$k" ] || [ -s "$T/boot/initrd.img-$k" ] || in_target update-initramfs -c -k "$k" || rm -f "$T/boot/vmlinuz-$k"
+  done
+}
 get_firefox() {
-  step 84 "Downloading Firefox"
   curl -sfI -m 15 -o /dev/null https://packages.mozilla.org/apt/dists/mozilla/Release || return 1
-  cp -L /etc/resolv.conf $T/etc/resolv.conf || return 1
-  local patience="-o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=2 -o APT::Install-Recommends=false"
-  timeout 600 chroot $T /usr/bin/env -i PATH=$PATH LC_ALL=C.UTF-8 apt-get $patience -qq update || true  # one source out of reach is no reason to give up
-  timeout 1800 chroot $T /usr/bin/env -i PATH=$PATH LC_ALL=C.UTF-8 apt-get $patience -y -o APT::Status-Fd=1 --download-only install firefox | while IFS=: read -r kind _ percent _; do
-    [ "$kind" != dlstatus ] || step $((84 + ${percent%%.*} * 5 / 100)) "Downloading Firefox"
-  done || return 1
+  fetch 87 3 "Downloading Firefox" install firefox || return 1
   step 90 "Installing Firefox"
   in_target apt-get $patience -y --no-download install firefox || { in_target dpkg --configure -a; return 1; }
 }
-rm -f /run/perch-install/firefox
-if [ "${O[firefox]:-}" = 1 ]; then
-  if get_firefox; then touch /run/perch-install/firefox; else echo "Firefox was not installed. It is fetched at its first start."; fi
+rm -f /run/perch-install/firefox /run/perch-install/updates
+if [ "${O[updates]:-}" = 1 ] || [ "${O[firefox]:-}" = 1 ]; then
+  step 80 "Looking for updates"
+  printf '#!/bin/sh\nexit 101\n' > $T/usr/sbin/policy-rc.d; chmod 755 $T/usr/sbin/policy-rc.d  # no service may start in here
+  # One source out of reach is no reason to give up
+  if curl -sfI -m 15 -o /dev/null http://deb.debian.org/debian/dists/trixie/Release && cp -L /etc/resolv.conf $T/etc/resolv.conf; then
+    timeout 600 chroot $T /usr/bin/env -i PATH=$PATH LC_ALL=C.UTF-8 apt-get $patience -qq update || true
+    if [ "${O[updates]:-}" = 1 ]; then if get_updates; then touch /run/perch-install/updates; else echo "The updates were not all installed. They come with the next automatic update."; fi; fi
+    if [ "${O[firefox]:-}" = 1 ]; then if get_firefox; then touch /run/perch-install/firefox; else echo "Firefox was not installed. It is fetched at its first start."; fi; fi
+    # Firmware only Broadcom may hand out, if this computer's Wi-Fi needs it
+    if [ -n "$(in_target /usr/lib/pipit/wifi-firmware status)" ]; then step 91 "Fetching Wi-Fi firmware"; in_target timeout 900 /usr/lib/pipit/wifi-firmware files || echo "The Wi-Fi firmware was not fetched. The next connection by cable does it."; fi
+  else echo "There is no internet connection. Updates and Firefox come later."; fi
   in_target apt-get clean || true
-  rm -f $T/etc/resolv.conf
+  rm -f $T/etc/resolv.conf $T/usr/sbin/policy-rc.d $T/usr/share/applications/perch-install.desktop
 fi
 
 # ---- boot loader

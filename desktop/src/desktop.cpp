@@ -32,7 +32,7 @@ class Desk : public View {
   void scan() {
     items.clear();
     apps = installedApps();
-    if (!access("/run/live/medium", F_OK))  // running from the medium: offer to install
+    if (liveSession())  // running from the medium: offer to install
       for (auto& a : apps) if (a.id == "perch-install.desktop") items.push_back({a.name, a.id, a.icon, 1});
     vector<string> names;
     if (DIR* d = opendir(dir().c_str())) {
@@ -132,15 +132,38 @@ class Desk : public View {
   void closeRequest() override {}
 };
 
+// The pictures of the boot menu and the start screen, made once when the packages are built
+static int bootArt(const string& dir) {
+  bool ok = true;
+  auto draw = [&](const char* name, int w, int h, std::function<void(Canvas&)> f, bool clear = true) {
+    cairo_surface_t* s = cairo_image_surface_create(clear ? CAIRO_FORMAT_ARGB32 : CAIRO_FORMAT_RGB24, w, h);
+    Canvas c(cairo_create(s));
+    f(c);
+    ok &= cairo_surface_write_to_png(s, (dir + "/" + name + ".png").c_str()) == CAIRO_STATUS_SUCCESS;
+    cairo_destroy(c.cr);
+    cairo_surface_destroy(s);
+  };
+  draw("background", 1920, 1200, [](Canvas& c) {
+    drawWallpaper(c.cr, 1920, 1200, "tide");
+    cairo_pattern_t* p = cairo_pattern_create_linear(0, 0, 0, 1200);
+    cairo_pattern_add_color_stop_rgba(p, 0, 0.045, 0.06, 0.14, 0.90);  // dark enough for white menu text
+    cairo_pattern_add_color_stop_rgba(p, 1, 0.02, 0.03, 0.08, 0.70);
+    cairo_set_source(c.cr, p);
+    cairo_paint(c.cr);
+    cairo_pattern_destroy(p);
+  }, false);
+  draw("logo", 128, 128, [](Canvas& c) { c.icon("bird", {4, 4, 120, 120}, rgb(0xFFFFFF)); });
+  draw("bird", 360, 360, [](Canvas& c) { c.icon("bird", {4, 4, 352, 352}, rgb(0xFFFFFF)); });
+  draw("dot", 48, 48, [](Canvas& c) { c.fill({1, 1, 46, 46}, rgb(0xFFFFFF), 23); });
+  Color lit = rgb(0xFFFFFF, 0.17);
+  draw("select_w", 14, 48, [&](Canvas& c) { c.fill({0, 0, 60, 48}, lit, 14); });
+  draw("select_c", 8, 48, [&](Canvas& c) { c.fill({0, 0, 8, 48}, lit); });
+  draw("select_e", 14, 48, [&](Canvas& c) { c.fill({-46, 0, 60, 48}, lit, 14); });
+  return ok ? 0 : 1;
+}
+
 int main(int argc, char** argv) {
-  if (argc == 5 && !strcmp(argv[1], "--render")) {  // used by the image build for the boot screen
-    cairo_surface_t* s = cairo_image_surface_create(CAIRO_FORMAT_RGB24, atoi(argv[2]), atoi(argv[3]));
-    cairo_t* cr = cairo_create(s);
-    drawWallpaper(cr, atoi(argv[2]), atoi(argv[3]), "tide");
-    cairo_set_source_rgba(cr, 0.03, 0.04, 0.10, 0.62);  // dark enough for white menu text
-    cairo_paint(cr);
-    return cairo_surface_write_to_png(s, argv[4]) != CAIRO_STATUS_SUCCESS;
-  }
+  if (argc == 3 && !strcmp(argv[1], "--boot-art")) return bootArt(argv[2]);
   App& app = App::get();
   if (!app.open("perch-desktop")) return 1;
   XSelectInput(app.dpy, app.root, PropertyChangeMask | StructureNotifyMask);

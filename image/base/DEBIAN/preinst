@@ -1,6 +1,9 @@
 #!/bin/sh
 set -e
-# The system calls itself Pipit; Debian's own file stays beside it
 if [ "$1" = install ] || [ "$1" = upgrade ]; then
+  # The system calls itself Pipit; Debian's own file stays beside it
   dpkg-divert --package pipit-base --add --rename --divert /usr/lib/os-release.debian /usr/lib/os-release >/dev/null
+  # pipit-splash does this job in a fraction of the space
+  mkdir -p /usr/share/pipit
+  dpkg-divert --package pipit-base --add --rename --divert /usr/share/pipit/plymouth-hook.debian /usr/share/initramfs-tools/hooks/plymouth >/dev/null
 fi

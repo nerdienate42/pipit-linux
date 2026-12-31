@@ -8,7 +8,7 @@
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
 
-VERSION=${VERSION:-0.1.3}
+VERSION=${VERSION:-0.1.4}
 REPO_URL=${REPO_URL:-$(cat repo-url 2>/dev/null || true)}   # where updates of the desktop come from, see publish.sh
 OUT=${OUT:-$PWD/out}
 MIRROR=${MIRROR:-http://deb.debian.org/debian}
@@ -86,6 +86,14 @@ build_pipit_base() {
   ./publish.sh key >/dev/null
   rm -rf "$P"; cp -r image/base "$P"
   cp keys/pipit.gpg "$P/usr/share/keyrings/pipit.gpg"
+  # Pictures and fonts of the boot menu and the start screen
+  rm -rf "$WORK/sdk/tmp/art"; mkdir "$WORK/sdk/tmp/art"
+  in_chroot "$WORK/sdk" sh -ec '/build/perch-desktop --boot-art /tmp/art
+    F=/usr/share/fonts/opentype/inter; R="-r 0x20-0x17f,0x2010-0x2026,0x2190-0x2193"
+    grub-mkfont $R -s 20 -o /tmp/art/inter-20.pf2 $F/Inter-Regular.otf; grub-mkfont $R -s 16 -o /tmp/art/inter-16.pf2 $F/Inter-Regular.otf'
+  cp "$WORK"/sdk/tmp/art/{background,logo,select_*}.png "$WORK"/sdk/tmp/art/*.pf2 "$P/usr/share/grub/themes/pipit/"
+  cp "$WORK/sdk/tmp/art/bird.png" "$P/usr/share/plymouth/themes/pipit/logo.png"; cp "$WORK/sdk/tmp/art/dot.png" "$P/usr/share/plymouth/themes/pipit/"
+  rm -rf "$WORK/sdk/tmp/art"
   sed -i "s/@VERSION@/$VERSION/g; s/@DEPENDS@/$(list image/base.depends | sed 's/,/, /g')/" "$P/DEBIAN/control" "$P/usr/lib/os-release"
   (cd "$P" && find etc -type f | sed 's|^|/|' > DEBIAN/conffiles)
   chmod -R u=rwX,go=rX "$P"
@@ -126,12 +134,12 @@ build_iso() {
 
   say "Building boot loaders"
   sed "s/@VERSION@/$VERSION/g" image/grub/grub.cfg > "$I/boot/grub/grub.cfg"
+  mkdir -p "$I/boot/grub/fonts" "$I/boot/grub/themes"
+  cp "$R/usr/share/grub/unicode.pf2" "$I/boot/grub/fonts/"
+  cp -r "$R/usr/share/grub/themes/pipit" "$I/boot/grub/themes/"
   local BIOS=()
   if [ "$ARCH" = amd64 ]; then
-    in_chroot "$WORK/sdk" /build/perch-desktop --render 1024 768 /tmp/background.png
-    mv "$WORK/sdk/tmp/background.png" "$I/boot/grub/background.png"
     mkdir -p "$I/boot/grub/fonts" "$I/boot/grub/i386-pc"
-    cp "$R/usr/share/grub/unicode.pf2" "$I/boot/grub/fonts/"
     cp "$R"/usr/lib/grub/i386-pc/*.{mod,lst} "$I/boot/grub/i386-pc/"
     in_chroot "$R" grub-mkimage -O i386-pc-eltorito -p /boot/grub -o /tmp/eltorito.img \
       biosdisk iso9660 part_gpt part_msdos search search_fs_file normal

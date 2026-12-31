@@ -463,6 +463,12 @@ class Dock : public View {
   std::map<string, long long> launching;
   bool trashFull = false;
   vector<XRectangle> shape;
+  // Dragging an icon to another place. The others make room, sliding there by the distances in offset.
+  struct { bool down = false, moving = false; Item item{}; double from = 0, at = 0, lift = 0; } grab;
+  bool stale = false;
+  std::map<int, double> offset;
+  double cellW = 0, firstX = 0;
+  std::map<XWindow, string> spots;
 
   explicit Dock(Launchpad* p) : View("Dock", 100, DockRoom, View::Dock), pad(p) { place(); show(); }
   static bool autohide() { return config::get("dock") == "hide"; }
@@ -494,7 +500,29 @@ class Dock : public View {
       if (it.app >= 0 ? state.tasks[i].app == it.app : it.app == -10 - int(i)) v.push_back(&state.tasks[i]);
     return v;
   }
+  void slot(int app, size_t to) {  // moves an icon among the programs; the first item is the launcher, the last the trash
+    size_t i = 0;
+    while (i < items.size() && items[i].app != app) i++;
+    if (i >= items.size() || i == to) return;
+    Item it = items[i];
+    items.erase(items.begin() + long(i));
+    items.insert(items.begin() + long(to), it);
+    for (size_t k = std::min(i, to); k <= std::max(i, to); k++) if (k != to) offset[items[k].app] += i < to ? cellW : -cellW;
+  }
+  void drop() {
+    vector<string> before = pinned(), after;
+    auto was = [&](const string& id) { return std::find(before.begin(), before.end(), id) != before.end(); };
+    for (auto& i : items) if (i.app >= 0 && (was(i.id) || i.app == grab.item.app)) after.push_back(i.id);
+    for (auto& id : before) if (std::find(after.begin(), after.end(), id) == after.end()) after.push_back(id);  // not installed at the moment
+    string s;
+    for (auto& p : after) s += (s.empty() ? "" : ",") + p;
+    offset[grab.item.app] = grab.at - firstX - cellW * double(std::find_if(items.begin(), items.end(), [&](auto& i) { return i.app == grab.item.app; }) - items.begin()) - cellW / 2;
+    config::set("pinned", s);
+  }
   void rebuild() {
+    if (grab.down) { stale = true; return; }
+    std::map<string, double> still;  // the numbers of programs may change
+    for (auto& i : items) if (offset.count(i.app) && !i.id.empty()) still[i.id] = offset[i.app];
     items.clear();
     items.push_back({-2, "launcher"});
     auto add = [&](int a) { for (auto& i : items) if (i.app == a) return; items.push_back({a, a >= 0 ? state.apps[a].id : ""}); };
@@ -502,6 +530,8 @@ class Dock : public View {
     for (size_t i = 0; i < state.tasks.size(); i++) add(state.tasks[i].app >= 0 ? state.tasks[i].app : -10 - int(i));
     items.push_back({-1, "trash"});
     for (auto& it : items) if (!windowsOf(it).empty()) launching.erase(it.id);
+    offset.clear();
+    for (auto& it : items) if (still.count(it.id)) offset[it.app] = still[it.id];
     redraw();
   }
   void checkTrash() {
@@ -574,7 +604,30 @@ class Dock : public View {
     auto s = primary();
     app.menu(m.rootX - app.px(30), s.y + s.h - app.px(DockH + DockGap + 14 + mh), v);
   }
-  void mouse(const Mouse& m) override { if (m.type == Mouse::Move) lastX = m.x; }
+  void mouse(const Mouse& m) override {
+    if (m.type == Mouse::Move) lastX = m.x;
+    if (m.type != Mouse::Release || m.button != 1 || !grab.down) return;
+    bool moved = grab.moving;
+    if (moved) drop();
+    grab.down = grab.moving = false;
+    if (stale || moved) { stale = false; app.later([] { readTasks(); }); app.later([this] { rebuild(); }); }
+    if (!moved) for (size_t i = 0; i < items.size(); i++) if (items[i].app == grab.item.app) { click(i, m); break; }
+    redraw();
+  }
+  void press(size_t i, const Mouse& m) {
+    if (m.button != 1) return click(i, m);
+    grab.down = true; grab.moving = false; grab.item = items[i]; grab.from = grab.at = m.x;
+  }
+  void drag(const Mouse& m) {
+    if (!grab.down || grab.item.app < 0) return;
+    grab.at = lastX = m.x;
+    if (!grab.moving && std::abs(m.x - grab.from) < 6) return;
+    grab.moving = true;
+    int last = 0;
+    for (size_t i = 0; i < items.size(); i++) if (items[i].app >= 0) last = int(i);
+    if (last > 0) slot(grab.item.app, size_t(std::clamp(int((m.x - firstX) / cellW), 1, last)));
+    redraw();
+  }
   void closeRequest() override {}
   void setShape(vector<XRectangle> r) {
     if (r.size() == shape.size() && !memcmp(r.data(), shape.data(), r.size() * sizeof(XRectangle))) return;
@@ -584,10 +637,13 @@ class Dock : public View {
   void paint(Canvas& c) override {
     const Theme& t = theme();
     bool rich = app.composited && config::get("magnify", "on") != "off";
-    double target = mouseIn && rich ? 1 : 0;
-    zoom = approach(zoom, target, 0.28);
-    double hide = autohide() && !mouseIn && launching.empty() ? 1 : 0;
-    slide = approach(slide, hide, 0.25);
+    double target = mouseIn && rich && !grab.moving ? 1 : 0;
+    zoom = approach(zoom, target, 0.22);
+    grab.lift = approach(grab.lift, grab.moving ? 1 : 0, 0.25);
+    if (grab.lift != (grab.moving ? 1 : 0)) animate();
+    for (auto o = offset.begin(); o != offset.end();) { o->second = approach(o->second, 0, 0.22); if (std::abs(o->second) < 0.3) o = offset.erase(o); else { ++o; animate(); } }
+    double hide = autohide() && !mouseIn && !grab.down && launching.empty() ? 1 : 0;
+    slide = approach(slide, hide, 0.18);
     if (zoom != target || slide != hide) animate();
     if (mouseIn) lastX = mx;
     size_t n = items.size();
@@ -597,6 +653,7 @@ class Dock : public View {
     double bw = widthAll([&](size_t) { return base; }), bx = (w - bw) / 2;
     vector<double> size(n), centre(n);
     double x = bx + pad, under = 0;
+    cellW = base + gap; firstX = x;
     double at = -1;
     for (size_t i = 0; i < n; i++) {
       if (i == n - 1) x += sep;
@@ -621,7 +678,11 @@ class Dock : public View {
     for (size_t i = 0; i < n; i++) {
       if (i == n - 1) { c.fill({x + sep / 2 - 0.5, top + 13, 1, DockH - 26}, t.dark ? rgb(0xFFFFFF, 0.22) : rgb(0x000000, 0.16)); x += sep; }
       Item& it = items[i];
-      double s = size[i], y = top + DockH - 11 - s;
+      const double slotX = x;
+      bool held = grab.moving && it.app == grab.item.app;
+      if (held) x = std::clamp(grab.at - (size[i] + gap) / 2, left, left + full - size[i] - gap);
+      else if (auto o = offset.find(it.app); o != offset.end()) x += o->second;
+      double s = size[i], y = top + DockH - 11 - s - (it.app == grab.item.app ? 9 * grab.lift : 0);
       auto l = launching.find(it.id);
       if (l != launching.end()) {
         double e = double(now() - l->second);
@@ -630,7 +691,7 @@ class Dock : public View {
       }
       Rect cell{x, top - (zoom > 0 ? 26 : 0), s + gap, DockH + DockGap + 26};
       Rect ir{x + gap / 2, y, s, s};
-      if (mouseIn && cell.has(mx, my)) hot = int(i);
+      if (mouseIn && !grab.moving && cell.has(mx, my)) hot = int(i);
       if (it.app == -2) c.icon("perch-launcher", ir, {});
       else if (it.app == -1) c.icon(trashFull ? "perch-trash-full" : "perch-trash", ir, {});
       else if (it.app >= 0) drawAppIcon(c, state.apps[it.app].icon, state.apps[it.app].name, ir);
@@ -642,9 +703,15 @@ class Dock : public View {
         Color dot = urgent ? t.warn : t.dark ? rgb(0xFFFFFF, 0.85) : rgb(0x16161B, 0.70);
         c.fill({x + (s + gap) / 2 - 2, top + DockH - 7, 4, 4}, dot, 2);
       }
-      zone(c, cell, [this, i](const Mouse& m) { click(i, m); });
+      zone(c, cell, [this, i](const Mouse& m) { press(i, m); }, [this](const Mouse& m) { drag(m); });
+      if (zoom == 0 && !grab.down && offset.empty()) for (auto k : wins) {  // windows shrink to here
+        long g[4] = {px + app.px(ir.x), py + app.px(ir.y), app.px(s), app.px(s)};
+        string now((char*)g, sizeof g);
+        auto& sent = spots[k->win];
+        if (sent != now) { sent = now; XChangeProperty(app.dpy, k->win, app.atom("_NET_WM_ICON_GEOMETRY"), XA_CARDINAL, 32, PropModeReplace, (unsigned char*)g, 4); }
+      }
       it.x = x; it.size = s;
-      x += s + gap;
+      x = slotX + s + gap;
     }
     if (hot >= 0 && app.composited && slide < 0.1) {
       string s = label(items[hot]);
@@ -697,15 +764,15 @@ class Bar : public View {
     f->openAt(w - 8);
   }
 
-  static void end(const string& what) { launch({"systemctl", what}); }
+  static void end(const string& what) { launch(what == "suspend" ? vector<string>{"systemctl", what} : vector<string>{"perch-session", "--" + what}); }
   vector<MenuItem> systemMenu() {
     return {{"About This Computer", [] { launch({"perch-settings", "about"}); }}, {"", nullptr},
             {"Settings…", [] { launch({"perch-settings"}); }, true, false, "Super I"}, {"Software Update…", [] { launch({"perch-settings", "updates"}); }},
             {"Apps…", [this] { pad->toggle_(); }, true, false, "Super"}, {"", nullptr},
             {"Lock Screen", [] { launch({"perch-session", "--lock"}); }, canLock, false, "Super L"},
             {"Sleep", [] { end("suspend"); }}, {"", nullptr},
-            {"Restart…", [this] { confirm.ask("Restart now?", "Unsaved work in open windows will be lost.", "Restart", {"systemctl", "reboot"}); }},
-            {"Shut Down…", [this] { confirm.ask("Shut down now?", "Unsaved work in open windows will be lost.", "Shut Down", {"systemctl", "poweroff"}); }},
+            {"Restart…", [this] { confirm.ask("Restart now?", "Unsaved work in open windows will be lost.", "Restart", {"perch-session", "--reboot"}); }},
+            {"Shut Down…", [this] { confirm.ask("Shut down now?", "Unsaved work in open windows will be lost.", "Shut Down", {"perch-session", "--poweroff"}); }},
             {"Log Out…", [this] { confirm.ask("Log out now?", "Unsaved work in open windows will be lost.", "Log Out", {"perch-session", "--logout"}); }}};
   }
   // Menus come from the window in front. Programs that publish none get a plain Window menu.

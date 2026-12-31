@@ -173,6 +173,22 @@ class Viewer : public View {
     for (int i = 0; i < int(pages.size()); i++) m = std::max(m, pw(i));
     return std::min((area.w - 2 * Gap - 12) / m, 1.7);
   }
+  double goX = -1, goY = -1, wasX = 0, wasY = 0;  // where the wheel sent the page, and where it was then
+  void wheelBy(double dx, double dy) {
+    if (goY < 0 || wasX != sx || wasY != sy) { goX = sx; goY = sy; }
+    goX = std::clamp(goX + dx, 0.0, std::max(0.0, contentW() - area.w));
+    goY = std::clamp(goY + dy, 0.0, std::max(0.0, contentH() - area.h));
+    wasX = sx; wasY = sy;
+    redraw();
+  }
+  void glide() {
+    if (goY < 0) return;
+    if (wasX != sx || wasY != sy || std::abs(goX - sx) + std::abs(goY - sy) < 0.5) { if (wasX == sx && wasY == sy) { sx = goX; sy = goY; } goY = -1; return; }
+    double k = 1 - std::pow(0.80, frameStep);
+    sx += (goX - sx) * k; sy += (goY - sy) * k;
+    wasX = sx; wasY = sy;
+    animate();
+  }
   void clampScroll() {
     sx = std::clamp(sx, 0.0, std::max(0.0, contentW() - area.w));
     sy = std::clamp(sy, 0.0, std::max(0.0, contentH() - area.h));
@@ -440,7 +456,7 @@ class Viewer : public View {
   void mouse(const Mouse& m) override {
     if (m.type == Mouse::Wheel && (pic || doc) && area.has(m.x, m.y)) {
       if (m.ctrl) setZoom(zoom * (m.wheel < 0 ? 1.15 : 1 / 1.15), m.x - area.x, m.y - area.y);
-      else { if (m.shift) sx += m.wheel * 60; else sy += m.wheel * 70; clampScroll(); }
+      else wheelBy(m.shift ? m.wheel * 70 : 0, m.shift ? 0 : m.wheel * 80);
     }
     if (m.type == Mouse::Release && selecting) { selecting = false; string t = selectedText(); if (!t.empty()) app.copy(t, true); }
     if (m.type == Mouse::Press && (m.button == 8 || m.button == 9) && pic) go(m.button == 8 ? -1 : 1);
@@ -606,7 +622,7 @@ class Viewer : public View {
     double sw = doc && side && !full && w > 480 ? 168 : 0, bar = full ? 0 : BarH;
     area = {sw, bar, w - sw, h - bar};
     if (fit && (pic || doc)) { double z = fitting(); if (z != zoom && doc) { double k = contentH() > 0 ? sy / contentH() : 0; zoom = z; sy = k * contentH(); } zoom = z; }
-    if (pic || doc) clampScroll();
+    if (pic || doc) { glide(); double x = sx, y = sy; clampScroll(); if (goY >= 0 && (x != sx || y != sy)) goY = -1; }
     c.fill({sw, 0, w - sw, h}, full ? rgb(0x000000) : pic ? mix(t.bg, t.ink, 0.035) : mix(t.bg, t.ink, 0.07));
     c.clip(area);
     zone(c, area, [this](const Mouse& m) { press(m); }, [this](const Mouse& m) { drag(m); });
@@ -632,7 +648,7 @@ class Viewer : public View {
       c.fill({sw, 0, w - sw, BarH}, t.surface);
       c.fill({sw, BarH - 1, w - sw, 1}, t.hair);
       titlebar(c, {0, 0, w, BarH});
-      if (sw > 0) { paintSide(c, {0, BarH, sw, h - BarH}); drawWindowLights(c, 20, BarH / 2, focused, hovering({14, BarH / 2 - 11, 66, 22}), true); }
+      if (sw > 0) { paintSide(c, {0, BarH, sw, h - BarH}); lights(c, BarH / 2); }
       double x = w - 12;
       auto tool = [&](const char* icon, std::function<void()> f, bool ok = true, bool on = false) { x -= 32; iconButton(c, {x, 11, 30, 30}, icon, std::move(f), ok, on); };
       bool any = pic || doc;

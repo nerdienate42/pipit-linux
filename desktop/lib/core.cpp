@@ -105,8 +105,10 @@ static string withUnit(double b, double step) {
   return buf;
 }
 
+double frameStep = 1;
+bool liveSession() { return !access("/run/live/medium", F_OK); }
 double approach(double now, double target, double rate) {
-  double n = now + (target - now) * rate;
+  double n = now + (target - now) * (1 - std::pow(1 - rate, frameStep));
   return std::abs(target - n) < 0.004 * std::max(1.0, std::abs(target)) ? target : n;
 }
 string humanSize(double b) { return withUnit(b, 1000); }
@@ -268,6 +270,9 @@ bool App::open(const string& nm) {
   root = RootWindow(dpy, screen);
   visual = DefaultVisual(dpy, screen);
   scale = wantedScale();
+  // The pointer: every program asks for the same one, also those that start before a session has set these
+  setenv("XCURSOR_THEME", "Adwaita", 1);
+  setenv("XCURSOR_SIZE", std::to_string(int(24 * scale)).c_str(), 1);
   XSetLocaleModifiers("");
   im = XOpenIM(dpy, nullptr, nullptr, nullptr);
   XVisualInfo vi;
@@ -560,6 +565,7 @@ vector<DesktopApp> installedApps() {
         else if ((k == "NoDisplay" || k == "Hidden") && v == "true") hidden = true;
         else if (k == "OnlyShowIn" && v.find("Perch") == string::npos) hidden = true;
       }
+      if (f == "perch-install.desktop" && !liveSession()) hidden = true;  // every update of the desktop brings the file back
       if (hidden || !isApp || a.name.empty() || ex.empty()) continue;
       string cur;
       bool quote = false, have = false;

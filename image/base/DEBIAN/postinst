@@ -1,3 +1,11 @@
 #!/bin/sh
 set -e
 if [ -d /run/systemd/system ]; then systemctl daemon-reload || true; fi
+if [ "$1" = configure ] && dpkg --compare-versions "$2" lt 0.1.4; then  # also without an earlier version
+  plymouth-set-default-theme pipit || true
+  # An installed system gets the new start screen and boot menu now. The installer does this itself, later.
+  if [ -n "$2" ] && [ -e /boot/grub/grub.cfg ]; then
+    update-initramfs -u || true
+    update-grub || true
+  fi
+fi

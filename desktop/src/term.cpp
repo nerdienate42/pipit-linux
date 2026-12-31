@@ -57,6 +57,7 @@ class Term : public View {
   int cursorShape = 2;
   unsigned lastChar = ' ';
   double scrollBack = 0;  // lines above the bottom
+  double goBack = -1;     // where the wheel sent it
   double wheelRest = 0;
   // parser
   enum { Ground, Esc, Csi, Osc, OscEsc, Str, StrEsc, Charset } state = Ground;
@@ -240,7 +241,7 @@ class Term : public View {
     if (on == alt) return;
     if (on) { savedMain = {cx, cy, pen, g0}; other = screen; alt = true; if (clear) for (auto& l : screen) l = blank(); }
     else { screen = other; other.clear(); alt = false; cx = std::min(savedMain.x, cols - 1); cy = std::min(savedMain.y, rows - 1); pen = savedMain.pen; g0 = savedMain.g0; }
-    scrollBack = 0;
+    scrollBack = 0; goBack = -1;
     hasSel = false;
     wrapNext = false;
     top = 0; bottom = rows - 1;
@@ -515,7 +516,7 @@ class Term : public View {
       default: if (!k.text.empty() && !k.super) out = (k.alt ? "\033" : "") + k.text;
     }
     if (out.empty()) return true;
-    scrollBack = 0;
+    scrollBack = 0; goBack = -1;
     hasSel = false;
     blinkOn = true;
     send(out);
@@ -535,7 +536,7 @@ class Term : public View {
       o += s[i] == '\n' ? '\r' : s[i];
     }
     send(bracketed ? "\033[200~" + o + "\033[201~" : o);
-    scrollBack = 0;
+    scrollBack = 0; goBack = -1;
     dirty = true;
   }
   long firstLine() const { return long(history.size()) - long(scrollBack); }
@@ -576,7 +577,7 @@ class Term : public View {
     if (m.type == Mouse::Wheel) {
       if (report(m, m.wheel < 0 ? 64 : 65, true)) return;
       if (alt) { for (int i = 0; i < 3; i++) send(string(appCursor ? "\033O" : "\033[") + (m.wheel < 0 ? "A" : "B")); return; }
-      scrollBack = std::clamp(scrollBack - m.wheel * 3, 0.0, double(history.size()));
+      goBack = std::clamp((goBack < 0 ? scrollBack : goBack) - m.wheel * 3, 0.0, double(history.size()));
       return;
     }
     if (m.type == Mouse::Move) {
@@ -683,8 +684,14 @@ class Term : public View {
   }
   void paint(Canvas& c) override {
     titlebar(c, {0, -8, w, BarH});
+    if (goBack >= 0) {  // line by line, quicker the farther it is
+      goBack = std::min(goBack, double(history.size()));
+      double left = goBack - scrollBack, step = std::clamp(std::ceil(std::abs(left) * 0.3), 1.0, 40.0);
+      scrollBack = std::abs(left) <= 1 ? goBack : scrollBack + (left > 0 ? step : -step);
+      if (scrollBack == goBack) goBack = -1; else animate();
+    }
     c.glass({0, 0, w, h}, 0, Glass::Body);
-    drawWindowLights(c, 20, 18, focused, hovering({14, 7, 66, 22}), true);
+    lights(c, 18);
     c.text(heading, {LightsW + 10, 0, w - 2 * LightsW - 20, 36}, focused ? rgb(0xFFFFFF, 0.85) : rgb(0xFFFFFF, 0.45), {13, true, false, false, 0});
     Pos a{0, 0}, b{0, 0};
     if (hasSel) ordered(a, b);

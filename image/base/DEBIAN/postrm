@@ -2,4 +2,5 @@
 set -e
 if [ "$1" = remove ]; then
   dpkg-divert --package pipit-base --remove --rename --divert /usr/lib/os-release.debian /usr/lib/os-release >/dev/null
+  dpkg-divert --package pipit-base --remove --rename --divert /usr/share/pipit/plymouth-hook.debian /usr/share/initramfs-tools/hooks/plymouth >/dev/null
 fi

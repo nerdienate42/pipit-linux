@@ -6,6 +6,7 @@
 #include <cairo/cairo-xlib.h>
 #include <cmath>
 #include <cstring>
+#include <ctime>
 #include <pango/pangocairo.h>
 
 namespace perch {
@@ -217,10 +218,10 @@ void View::setTitle(const string& t) {
 }
 void View::show() {
   visible = dirty = true;
-  if (kind == Popup) XMapRaised(App::get().dpy, xid); else XMapWindow(App::get().dpy, xid);
+  unmapped = true;
 }
 void View::hide() {
-  visible = false;
+  visible = unmapped = false;
   captured = false;
   dragging = nullptr;
   mouseIn = false;
@@ -230,6 +231,7 @@ void View::hide() {
 }
 void View::grabInput() {
   Display* d = App::get().dpy;
+  if (unmapped) repaint();
   XSync(d, False);
   for (int i = 0; i < 50; i++) {
     int g = XGrabPointer(d, xid, False, ButtonPressMask | ButtonReleaseMask | PointerMotionMask, GrabModeAsync, GrabModeAsync, None, None, CurrentTime);
@@ -260,6 +262,12 @@ void View::pasted(const string& s) {
 
 void View::repaint() {
   dirty = false;
+  paints++;
+  timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  long long now = ts.tv_sec * 1000LL + ts.tv_nsec / 1000000;
+  frameStep = now - lastPaint < 120 ? std::clamp((now - lastPaint) / 15.0, 0.1, 4.0) : 1;
+  lastPaint = now;
   zones.clear();
   wheels.clear();
   glassNow.clear();
@@ -273,6 +281,11 @@ void View::repaint() {
   cairo_pop_group_to_source(cr);
   cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
   publish();
+  if (unmapped) {  // only now, so that an animation never starts with an empty window
+    unmapped = false;
+    cairo_surface_flush(surface);
+    if (kind == Popup) XMapRaised(a.dpy, xid); else XMapWindow(a.dpy, xid);
+  }
   cairo_paint(cr);
   cairo_destroy(cr);
   cairo_surface_flush(surface);
@@ -309,7 +322,7 @@ void View::animate() {
   if (ticking) return;
   ticking = true;
   XWindow id = xid;
-  App::get().timer(15, [id] {
+  App::get().timer(10, [id] {
     auto& w = App::get().windows;
     auto i = w.find(id);
     if (i != w.end()) { i->second->ticking = false; i->second->dirty = true; }
@@ -459,17 +472,22 @@ void View::zone(const Canvas& c, Rect r, Action press, Action drag) {
 void View::wheelZone(const Canvas& c, Rect r, std::function<void(double)> f) { wheels.push_back({r.meet(c.clipRect()), std::move(f)}); }
 
 static void windowLight(Canvas& c, double cx, double cy, Color col, const char* glyph, bool show) {
-  c.gradient({cx - 6, cy - 6, 12, 12}, 6, mix(col, rgb(0xFFFFFF), 0.12), col);
-  c.stroke({cx - 6, cy - 6, 12, 12}, rgb(0x000000, 0.12), 6, 0.6);
-  if (show) c.icon(glyph, {cx - 5, cy - 5, 10, 10}, rgb(0x000000, 0.62));
+  const double d = View::LightD, r = d / 2;
+  c.gradient({cx - r, cy - r, d, d}, r, mix(col, rgb(0xFFFFFF), 0.12), col);
+  c.stroke({cx - r, cy - r, d, d}, rgb(0x000000, 0.12), r, 0.6);
+  if (show) c.icon(glyph, {cx - r * 0.84, cy - r * 0.84, d * 0.84, d * 0.84}, rgb(0x000000, 0.62));
 }
 void drawWindowLights(Canvas& c, double x, double cy, bool active, bool hover, bool canZoom) {
   const Theme& t = theme();
   Color off = mix(t.bg, t.ink, 0.20);
   bool lit = active || hover;
-  windowLight(c, x + 6, cy, lit ? rgb(0xFB5B55) : off, "lightclose", hover);
-  windowLight(c, x + 28, cy, lit ? rgb(0xF9B72E) : off, "lightmin", hover);
-  windowLight(c, x + 50, cy, lit && canZoom ? rgb(0x2FC24A) : off, "lightzoom", hover && canZoom);
+  windowLight(c, x + View::LightD / 2, cy, lit ? rgb(0xFB5B55) : off, "lightclose", hover);
+  windowLight(c, x + View::LightD / 2 + View::LightStep, cy, lit ? rgb(0xF9B72E) : off, "lightmin", hover);
+  windowLight(c, x + View::LightD / 2 + 2 * View::LightStep, cy, lit && canZoom ? rgb(0x2FC24A) : off, "lightzoom", hover && canZoom);
+}
+void View::lights(Canvas& c, double cy) {
+  double gap = (LightStep - LightD) / 2;
+  drawWindowLights(c, LightX, cy, focused, hovering({LightX - gap, cy - 15, 3 * LightStep, 30}), true);
 }
 void View::titlebar(Canvas& c, Rect r) {
   App& a = App::get();
@@ -482,11 +500,12 @@ void View::titlebar(Canvas& c, Rect r) {
     XUngrabPointer(a.dpy, CurrentTime);  // hand the drag over to the window manager
     tell("_NET_WM_MOVERESIZE", m.rootX, m.rootY, 8);
   });
-  Rect group{r.x + 14, r.y + BarH / 2 - 11, 66, 22};
-  drawWindowLights(c, r.x + 20, r.y + BarH / 2, focused, hovering(group), true);
-  zone(c, {group.x, group.y, 26, 22}, [this](const Mouse&) { closeRequest(); });
-  zone(c, {group.x + 26, group.y, 20, 22}, [this](const Mouse&) { captured = false; tell("WM_CHANGE_STATE", IconicState); });
-  zone(c, {group.x + 46, group.y, 22, 22}, [this, &a](const Mouse&) { tell("_NET_WM_STATE", 2, a.atom("_NET_WM_STATE_MAXIMIZED_VERT"), a.atom("_NET_WM_STATE_MAXIMIZED_HORZ")); });
+  double cy = r.y + BarH / 2, gap = (LightStep - LightD) / 2;
+  lights(c, cy);
+  auto spot = [&](int i) { return Rect{LightX - gap + i * LightStep, cy - 15, LightStep, 30}; };
+  zone(c, spot(0), [this](const Mouse&) { closeRequest(); });
+  zone(c, spot(1), [this](const Mouse&) { captured = false; tell("WM_CHANGE_STATE", IconicState); });
+  zone(c, spot(2), [this, &a](const Mouse&) { tell("_NET_WM_STATE", 2, a.atom("_NET_WM_STATE_MAXIMIZED_VERT"), a.atom("_NET_WM_STATE_MAXIMIZED_HORZ")); });
 }
 Color View::row(Canvas& c, Rect r, bool selected, bool strong) {
   const Theme& t = theme();
@@ -630,8 +649,13 @@ void View::slider(Canvas& c, Rect r, double v, std::function<void(double)> f) {
 void View::toggle(Canvas& c, Rect r, bool on, std::function<void()> f) {
   const Theme& t = theme();
   Rect b{r.x, r.y + (r.h - 22) / 2, 42, 22};
-  c.fill(b, on ? t.accent : Color{t.ink.r, t.ink.g, t.ink.b, 0.18}, 11);
-  Rect k{b.x + (on ? 16 : 2), b.y + 2, 24, 18};
+  if (switches.size() > 200) switches.clear();
+  auto& s = switches[{int(b.x), int(b.y)}];  // the knob slides to its new side
+  s.first = s.second == paints - 1 ? approach(s.first, on, 0.26) : on;
+  s.second = paints;
+  if (s.first != on) animate();
+  c.fill(b, mix(Color{t.ink.r, t.ink.g, t.ink.b, 0.18}, t.accent, s.first), 11);
+  Rect k{b.x + 2 + 14 * s.first, b.y + 2, 24, 18};
   c.fill({k.x, k.y + 1, k.w, k.h}, rgb(0x000000, 0.14), 9);
   c.fill(k, rgb(0xFFFFFF), 9);
   zone(c, b, [f](const Mouse&) { f(); });
@@ -641,7 +665,21 @@ void View::scrollbar(Canvas& c, Rect v, double& off, double content) {
   double most = std::max(0.0, content - v.h);
   off = std::clamp(off, 0.0, most);
   double* o = &off;
-  wheelZone(c, v, [o, most](double d) { *o = std::clamp(*o + d * 48, 0.0, most); });
+  wheelZone(c, v, [this, o, most](double d) {
+    Glide& g = glides[o];
+    if (!g.on || g.last != *o) g.to = *o;
+    g.to = std::clamp(g.to + d * 60, 0.0, most);
+    g.last = *o;
+    g.on = true;
+  });
+  auto i = glides.find(o);
+  if (i != glides.end() && i->second.on) {
+    Glide& g = i->second;
+    g.to = std::clamp(g.to, 0.0, most);
+    if (g.last != off) g.on = false;  // moved by something else in the meantime
+    else if (std::abs(g.to - off) < 0.5) { off = g.to; g.on = false; }
+    else { off += (g.to - off) * (1 - std::pow(1 - 0.20, frameStep)); g.last = off; animate(); }
+  }
   if (most <= 0) return;
   Rect bar{v.x + v.w - 10, v.y + 2, 8, v.h - 4};
   double th = std::max(28.0, bar.h * v.h / content), ty = bar.y + (bar.h - th) * off / most;

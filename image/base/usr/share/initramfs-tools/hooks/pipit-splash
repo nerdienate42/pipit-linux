@@ -1,0 +1,18 @@
+#!/bin/sh
+# Puts the start screen into the initramfs. Plymouth's own hook would add every graphics driver with its firmware,
+# hundreds of megabytes. This one takes the drivers of virtual machines; elsewhere the picture the firmware set up is used.
+set -e
+[ "$1" != prereqs ] || { echo; exit 0; }
+. /usr/share/initramfs-tools/hook-functions
+T=/usr/share/plymouth/themes
+P=$(plymouth --get-splash-plugin-path 2>/dev/null) || exit 0
+[ -e "$P/script.so" ] && [ -d $T/pipit ] || exit 0
+for f in /usr/bin/plymouth /usr/sbin/plymouthd /usr/libexec/plymouth/plymouthd-fd-escrow "$P/script.so" "$P/details.so" "$P/text.so" "$P/renderers/drm.so" "$P/renderers/frame-buffer.so"; do
+  [ ! -e "$f" ] || copy_exec "$f"
+done
+mkdir -p "$DESTDIR$T" "$DESTDIR/etc/plymouth"
+cp -r $T/pipit $T/text $T/details "$DESTDIR$T/"
+cp /usr/share/plymouth/plymouthd.defaults "$DESTDIR/usr/share/plymouth/"
+printf '[Daemon]\nTheme=pipit\nShowDelay=0\nDeviceTimeout=4\n' > "$DESTDIR/etc/plymouth/plymouthd.conf"
+grep -qs '^root:' "$DESTDIR/etc/passwd" || echo "root:x:0:0:root:/root:/bin/sh" >> "$DESTDIR/etc/passwd"
+manual_add_modules virtio-gpu bochs cirrus qxl vmwgfx

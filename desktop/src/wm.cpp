@@ -1,10 +1,10 @@
 // perch-wm: reparenting window manager with snapping, workspaces and a window switcher.
 #include "compositor.h"
+#include <X11/cursorfont.h>
 #include <X11/Xatom.h>
 #include <X11/XKBlib.h>
 #include <X11/Xproto.h>
 #include <X11/XF86keysym.h>
-#include <X11/cursorfont.h>
 #include <X11/extensions/Xrandr.h>
 #include <X11/extensions/shape.h>
 #include <algorithm>
@@ -172,8 +172,8 @@ void drawFrame(Client* c) {
     Color bg = on ? mix(t.bg, t.surface, 0.55) : t.bg;
     v.fill({0, 0, W, T}, bg);
     v.line(0, T - 0.5, W, T - 0.5, t.hair);
-    drawWindowLights(v, 14, T / 2, on, c->hot, !c->fixedSize);
-    double side = 84, tw = std::min(W - 2 * side, v.textWidth(c->title, {13, true}) + 4);
+    drawWindowLights(v, View::LightX, T / 2, on, c->hot, !c->fixedSize);
+    double side = View::LightsW, tw = std::min(W - 2 * side, v.textWidth(c->title, {13, true}) + 4);
     if (tw > 30) v.text(c->title, {(W - tw) / 2, 0, tw, T - 1}, on ? t.ink : t.dim, {13, true, false, false, 0});
     cairo_pop_group_to_source(cr);
     cairo_paint(cr);
@@ -297,26 +297,35 @@ void focusTop() {
   for (size_t i = stack.size(); i--;) if (stack[i]->shown()) { focus(stack[i]); restack(); return; }
   focus(nullptr);
 }
-void syncMapped(Client* c, Leave how = Leave::Cut) {
+perch::Rect dockSpot(Client* c) {  // where the dock shows it, or the middle of the lower edge
+  auto g = getProp(c->win, "_NET_WM_ICON_GEOMETRY");
+  if (g.size() >= 4 && g[2] > 0) return {double(g[0]), double(g[1]), double(g[2]), double(g[3])};
+  App::Screen s = screenOf(c);
+  return {s.x + s.w / 2.0 - 24, s.y + s.h - 60.0, 48, 48};
+}
+void syncMapped(Client* c, Leave how = Leave::Cut, int dir = 0) {
   if (c->shown() && how == Leave::Cut) comp.quiet(c->frame);
-  if (!c->shown()) comp.leaving(c->frame, how);
+  if (c->shown() && how == Leave::Minimize) comp.arriving(c->frame, Arrive::Dock, 0, dockSpot(c));
+  if (c->shown() && how == Leave::Slide) comp.arriving(c->frame, Arrive::Slide, dir);
+  if (!c->shown()) comp.leaving(c->frame, how, dir, dockSpot(c));
   if (c->shown()) { XMapWindow(dpy, c->grip); XMapWindow(dpy, c->frame); }
   else { XUnmapWindow(dpy, c->frame); XUnmapWindow(dpy, c->grip); }
 }
 void switchTo(int ws) {
   ws = std::clamp(ws, 0, Workspaces - 1);
   if (ws == workspace) return;
+  int dir = ws > workspace ? 1 : -1, old = workspace;
   workspace = ws;
   desktopShown = false;
-  for (auto c : stack) if (c->shown()) syncMapped(c);
-  for (auto c : stack) if (!c->shown()) syncMapped(c);
+  for (auto c : stack) if (c->shown() && c->ws == ws) syncMapped(c, Leave::Slide, dir);
+  for (auto c : stack) if (!c->shown()) syncMapped(c, c->ws == old && !c->minimized ? Leave::Slide : Leave::Cut, dir);
   setProp(root, "_NET_CURRENT_DESKTOP", XA_CARDINAL, {ws});
   focusTop();
 }
 void activate(Client* c) {
   desktopShown = false;
   if (c->ws != workspace) switchTo(c->ws);
-  if (c->minimized) { c->minimized = false; syncMapped(c, Leave::Fade); }
+  if (c->minimized) { c->minimized = false; syncMapped(c, Leave::Minimize); }
   raise(c);
   focus(c);
   restack();
@@ -852,8 +861,9 @@ void onKey(XKeyEvent& e, bool down) {
 // ---------------------------------------------------------------- events
 
 int buttonAt(Client* c, int x, int y) {  // 0 close, 1 minimize, 2 zoom
-  if (c->unified || y >= titleH || y < 0 || x < app.px(8) || x >= app.px(76)) return -1;
-  int i = std::min(2, (x - app.px(8)) / app.px(23));
+  double at = (x / app.scale - View::LightX + (View::LightStep - View::LightD) / 2) / View::LightStep;
+  if (c->unified || y >= titleH || y < 0 || at < 0 || at >= 3) return -1;
+  int i = int(at);
   return i == 2 && c->fixedSize ? -1 : i;
 }
 int edgeAt(Client* c, int x, int y) {  // relative to the grip window
@@ -914,6 +924,7 @@ void onClientMessage(XClientMessageEvent& e) {
 int armed = -1;  // title bar button being pressed
 bool onEvent(XEvent& e) {
   if (comp.event(e)) return true;
+  if (e.type == PropertyNotify && e.xproperty.window == root && e.xproperty.atom == A("_PERCH_ENDING")) { comp.end(e.xproperty.state == PropertyNewValue); return true; }
   static int rrBase = [] { int b = 0, r; XRRQueryExtension(dpy, &b, &r); return b; }();
   if (e.type == rrBase + RRScreenChangeNotify) { XRRUpdateConfiguration(&e); app.timer(150, relayoutAll); return true; }
   switch (e.type) {
@@ -1057,6 +1068,7 @@ int main() {
   dpy = app.dpy;
   root = app.root;
   auto keep = XSetErrorHandler(detectWm);
+  XDefineCursor(dpy, root, XCreateFontCursor(dpy, XC_left_ptr));  // else the X server's own tiny one shows wherever a program sets none
   XSelectInput(dpy, root, SubstructureRedirectMask | SubstructureNotifyMask | StructureNotifyMask | PropertyChangeMask | FocusChangeMask);
   XSync(dpy, False);
   XSetErrorHandler(keep);
@@ -1117,7 +1129,16 @@ int main() {
   };
   if (comp.start()) app.beforeWait = [] { comp.frame(); };
   else fprintf(stderr, "perch-wm: no usable OpenGL, drawing without glass\n");
-  app.onConfig = [] { comp.damageAll(); for (auto c : stack) drawFrame(c); };
+  app.onConfig = [] {
+    static string looks, wall;
+    string l, p = config::get("wallpaper");
+    for (const char* k : {"mode", "accent", "transparency"}) l += config::get(k) + "|";
+    if (!looks.empty() && (l != looks || p != wall)) comp.crossfade(p != wall);
+    looks = l; wall = p;
+    comp.damageAll();
+    for (auto c : stack) drawFrame(c);
+  };
+  app.onConfig();
   ::Window a, b, *kids = nullptr;
   unsigned n = 0;
   if (XQueryTree(dpy, root, &a, &b, &kids, &n)) {

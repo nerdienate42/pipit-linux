@@ -1,0 +1,41 @@
+#!/bin/sh
+# Older Broadcom Wi-Fi chips (many Macs from 2008 to 2012, laptops of that time) need firmware that only Broadcom may
+# hand out, so it cannot be part of Pipit. Debian has packages that fetch it and compare its checksum.
+#   status    what is missing: "b43" or "b43legacy", "closed" for a chip without a free driver, or nothing
+#   install   fetches it (as root, with an internet connection) and starts the driver
+#   files     the same without starting the driver, for a system being installed
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C.UTF-8 DEBIAN_FRONTEND=noninteractive
+missing() {
+  for d in /sys/bus/pci/devices/*; do
+    [ "$(cat "$d/vendor" 2>/dev/null)" = 0x14e4 ] || continue
+    case $(cat "$d/class") in 0x0280*) ;; *) continue ;; esac
+    old=; [ $(($(cat "$d/revision" 2>/dev/null || echo 0))) -ge 3 ] || old=1
+    case $(cat "$d/device") in
+      0x4301|0x4325) want=b43legacy ;;
+      0x4306|0x4320|0x4324) want=b43${old:+legacy} ;;
+      0x4307|0x4311|0x4312|0x4315|0x4318|0x4319|0x4321|0x4322|0x4328|0x4329|0x432b|0x432c|0x4331|0x4350|0x43a9|0x43aa) want=b43 ;;
+      0x43a0|0x43b1) want=closed ;;
+      *) continue ;;
+    esac
+    [ "$want" = closed ] || ! ls /usr/lib/firmware/$want/*.fw >/dev/null 2>&1 || continue
+    echo $want; return
+  done
+}
+want=$(missing)
+case $1 in
+  status) [ -z "$want" ] || echo "$want"; exit 0 ;;
+  install|files) case $want in b43*) ;; *) exit 0 ;; esac ;;
+  *) sed -n '2,7p' "$0"; exit 1 ;;
+esac
+exec 9>/run/pipit-wifi-firmware.lock; flock -n 9 || exit 0
+T=$(mktemp -d); trap 'rm -rf "$T"' EXIT; mkdir -p "$T/lists/partial"
+echo "deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] http://deb.debian.org/debian trixie contrib" > "$T/sources.list"
+chmod 755 "$T"
+apt="apt-get -o Dir::Etc::SourceList=$T/sources.list -o Dir::Etc::SourceParts=/dev/null -o Dir::State::Lists=$T/lists -o APT::Sandbox::User=root
+  -o DPkg::Lock::Timeout=300 -o Acquire::http::Timeout=30 -o Acquire::Retries=2 -o APT::Install-Recommends=false"
+$apt -qq update || exit 1
+if ! timeout 600 $apt -y install firmware-$want-installer; then
+  dpkg --purge --force-all firmware-$want-installer >/dev/null 2>&1   # half installed, it would stand in the way of every update
+  exit 1
+fi
+[ "$1" = files ] || { modprobe -r $want 2>/dev/null; modprobe $want; }

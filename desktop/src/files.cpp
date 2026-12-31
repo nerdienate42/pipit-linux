@@ -550,7 +550,7 @@ class Files : public View {
     c.fill({side, 0, w - side, h}, t.surface);
     if (side > 0) sidebar(c, {0, 0, side, h});
     else titlebar(c, {0, 0, w, BarH});
-    if (side > 0) drawWindowLights(c, 20, BarH / 2, focused, hovering({14, BarH / 2 - 11, 66, 22}), true);
+    if (side > 0) lights(c, BarH / 2);
     double x = side > 0 ? side + 12 : LightsW + 4, right = w - 12;
     iconButton(c, {x, 11, 30, 30}, "back", [this] { goBack(); }, !back.empty());
     iconButton(c, {x + 32, 11, 30, 30}, "forward", [this] { goForward(); }, !fwd.empty());

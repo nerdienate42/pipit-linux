@@ -6,7 +6,9 @@
     "OverridePostUpdatePage": "",
     "Preferences": {
       "browser.tabs.inTitlebar": { "Value": 0, "Status": "default" },
-      "browser.cache.disk.enable": { "Value": false, "Status": "default" }
+      "browser.cache.disk.enable": { "Value": false, "Status": "default" },
+      "general.smoothScroll": { "Value": true, "Status": "default" },
+      "general.smoothScroll.msdPhysics.enabled": { "Value": true, "Status": "default" }
     }
   }
 }

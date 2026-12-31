@@ -6,4 +6,6 @@
 if [ -z "$PIPIT_FIREFOX_GPU" ] && ls -d /sys/bus/virtio/drivers/virtio_gpu/virtio* >/dev/null 2>&1; then
   export LIBGL_ALWAYS_SOFTWARE=1
 fi
+# Pixel by pixel scrolling with trackpads, instead of in steps
+export MOZ_USE_XINPUT2=1
 exec /usr/bin/firefox "$@"

@@ -3,6 +3,11 @@ live-boot live-boot-initramfs-tools initramfs-tools zstd
 systemd systemd-sysv systemd-timesyncd systemd-zram-generator libpam-systemd dbus dbus-user-session udev kmod
 # login: greetd checks passwords through PAM, the greeter is ours
 greetd passwd
+# Wi-Fi sticks and older chips, iPhones as modem (see base.depends)
+firmware-ath9k-htc firmware-carl9170 firmware-libertas firmware-zd1211 firmware-ti-connectivity bluez-firmware
+b43-fwcutter bzip2 wget usbmuxd
+# start screen (its look comes from pipit-base)
+plymouth
 # command line basics
 bash-completion sudo less nano procps psmisc iproute2 iputils-ping ca-certificates curl usbutils pciutils gpgv
 file xz-utils unzip zip ncurses-base ncurses-bin

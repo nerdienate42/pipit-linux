@@ -1,0 +1,8 @@
+[Plymouth Theme]
+Name=Pipit
+Description=The bird, and three dots while the system starts or stops
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/pipit
+ScriptFile=/usr/share/plymouth/themes/pipit/pipit.script

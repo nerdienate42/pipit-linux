@@ -47,7 +47,7 @@ class Install : public View {
   Dialog dialog;
   Networks nets;
   enum { Asking, Online, Unreachable } online = Asking;
-  bool wantFirefox = true, testing = false;
+  bool wantFirefox = true, wantUpdates = true, testing = false;
   int lookTimer = 0, looks = 0;
 
   Install() : View("Install Pipit", 760, 560) {
@@ -69,6 +69,7 @@ class Install : public View {
     nets.updated = [this] { if (step == Internet) redraw(); };
     nets.wantPassword = [this] { focusField(&nets.pass); };
     nets.changed = [this] { if (nets.asking.empty()) focusField(nullptr); test(); };
+    app.exec({"/usr/lib/pipit/wifi-firmware", "status"}, [this](string o, int) { missing = trim(o); redraw(); });
     findDrives();
     show();
   }
@@ -296,7 +297,7 @@ class Install : public View {
     percent = shown = 0;
     size_t p = layout.find(':');
     auto& at = places[place];
-    string in = "disk=" + drives[at.drive].dev + "\nmode=" + at.mode + "\nplace=" + at.arg + division() + "\nfullname=" + trim(full.text) + "\nuser=" + user.text + "\npassword=" + pass.text + "\nhost=" + host.text + "\nzone=" + zone_ + "\nfirefox=" + (wantFirefox ? "1" : "0") +
+    string in = "disk=" + drives[at.drive].dev + "\nmode=" + at.mode + "\nplace=" + at.arg + division() + "\nfullname=" + trim(full.text) + "\nuser=" + user.text + "\npassword=" + pass.text + "\nhost=" + host.text + "\nzone=" + zone_ + "\nupdates=" + (wantUpdates ? "1" : "0") + "\nfirefox=" + (wantFirefox ? "1" : "0") +
                 "\nlayout=" + layout.substr(0, p) + "\nvariant=" + (p == string::npos ? "" : layout.substr(p + 1)) + "\n";
     app.exec({"sudo", "-n", Helper}, [this](string o, int st) {
       app.cancel(poll);
@@ -401,13 +402,18 @@ class Install : public View {
     c.icon(up ? "check" : "wired", {a.x + 20, a.y + 20, 16, 16}, up ? rgb(0xFFFFFF) : t.ink);
     bool cable = !nets.wired.empty();
     c.text(up ? "Connected to the internet" : online == Asking ? "Looking for a connection…" : "No internet connection", {a.x + 56, a.y + 8, a.w - 70, 22}, t.ink, {13.5, true});
-    c.text(!nets.managed ? "The network service is not running" : cable ? "By cable" : nets.net.wifi ? "By Wi-Fi" : up ? "Ready" : nets.net.hasWifi ? "Connect a cable or choose a Wi-Fi network" : "Connect a cable. There is no Wi-Fi adapter Pipit can use",
+    c.text(!nets.managed ? "The network service is not running" : cable ? "By cable" : nets.net.wifi ? "By Wi-Fi" : up ? "Ready" : nets.net.hasWifi ? "Connect a cable or choose a Wi-Fi network" : missing == "b43" || missing == "b43legacy" ? "This Wi-Fi chip needs firmware from Broadcom. Connect a cable, or a phone by USB, and it is fetched" : missing == "closed" ? "Connect a cable, or a phone by USB. This Wi-Fi chip has no free driver" : "Connect a cable. There is no Wi-Fi adapter Pipit can use",
            {a.x + 56, a.y + 28, a.w - 70, 20}, t.dim, {12.5});
-    Rect f{r.x, nets.net.hasWifi ? r.y + r.h - 56 : a.y + a.h + 10, r.w, 56};
+    Rect f{r.x, nets.net.hasWifi ? r.y + r.h - 108 : a.y + a.h + 10, r.w, 108};
     card(c, f);
-    c.text("Install Firefox now", {f.x + 16, f.y + 8, f.w - 90, 22}, t.ink, {13.5, true});
-    c.text("Downloaded from Mozilla. Otherwise that happens when you first open it.", {f.x + 16, f.y + 28, f.w - 90, 20}, t.dim, {12.5});
-    toggle(c, {f.x + f.w - 58, f.y, 42, 56}, wantFirefox, [this] { wantFirefox = !wantFirefox; });
+    auto option = [&](double y, const char* name, const char* about, bool& on) {
+      c.text(name, {f.x + 16, y + 7, f.w - 90, 22}, t.ink, {13.5, true});
+      c.text(about, {f.x + 16, y + 27, f.w - 90, 20}, t.dim, {12.5});
+      toggle(c, {f.x + f.w - 58, y, 42, 54}, on, [&on] { on = !on; });
+    };
+    option(f.y, "Install updates now", "Everything newer than this installer. Otherwise Pipit fetches them by itself later.", wantUpdates);
+    c.fill({f.x + 16, f.y + 54, f.w - 32, 1}, t.hair);
+    option(f.y + 54, "Install Firefox now", "Downloaded from Mozilla. Otherwise that happens when you first open it.", wantFirefox);
     if (!nets.net.hasWifi) return;
     Rect l{r.x, a.y + a.h + 10, r.w, f.y - a.y - a.h - 20};
     card(c, l);
@@ -453,7 +459,7 @@ class Install : public View {
     if (q.role == "bios") return "Start code (BIOS)";
     if (q.role == "extended") return "Holds other partitions";
     if (q.role == "busy") return "In use by a volume group or encryption";
-    static const std::pair<const char*, const char*> names[] = {{"ntfs", "Windows (NTFS)"}, {"vfat", "FAT32"}, {"exfat", "exFAT"}, {"ext4", "Linux (ext4)"}, {"swap", "Linux swap"}, {"BitLocker", "Windows, encrypted (BitLocker)"}, {"", "Not formatted"}};
+    static const std::pair<const char*, const char*> names[] = {{"ntfs", "NTFS"}, {"vfat", "FAT32"}, {"exfat", "exFAT"}, {"ext4", "Linux (ext4)"}, {"swap", "Linux swap"}, {"BitLocker", "Encrypted"}, {"", "Not formatted"}};
     for (auto& [k, v] : names) if (q.format == k) return v;
     return q.format;
   }
@@ -533,7 +539,7 @@ class Install : public View {
     if (!sheet) return;
     const Theme& t = theme();
     bool size = sheet != Format, format = sheet != Resize, name = format && named();
-    vector<std::pair<string, string>> kinds{{"ext4", "Linux"}, {"ntfs", "Windows"}, {"exfat", "exFAT"}, {"fat32", "FAT32"}};
+    vector<std::pair<string, string>> kinds{{"ext4", "Linux"}, {"ntfs", "NTFS"}, {"exfat", "exFAT"}, {"fat32", "FAT32"}};
     if (sheet == New) kinds.push_back(access("/sys/firmware/efi", F_OK) ? std::make_pair("bios", "BIOS start") : std::make_pair("efi", "EFI start"));
     double dw = 480, dh = 66 + (format ? 82 : 0) + (size ? 66 : 0) + (name ? 46 : 0) + 30 + 56;
     Rect d{(w - dw) / 2, (h - dh) / 2.4, dw, dh};
@@ -542,7 +548,7 @@ class Install : public View {
     double y = d.y + 58;
     if (format) {
       drawChoice(this, c, {d.x + 24, y, d.w - 48, 32}, kinds, sheetFormat, [this](string v) { sheetFormat = v; if (v == "efi") sheetSize.set("0.5"); if (!named()) focusField(sheet == New ? &sheetSize : nullptr); });
-      static const std::map<string, string> why{{"ext4", "For Pipit and for your files in Pipit"}, {"ntfs", "For Windows. Pipit can read and write it"}, {"exfat", "Shared by Windows, macOS and Linux"}, {"fat32", "Understood everywhere, files up to 4 GB"}, {"efi", "Computers start from it. One per disk is enough"}, {"bios", "Lets older computers start from this disk. 1 MB is enough"}};
+      static const std::map<string, string> why{{"ext4", "For Pipit and for your files in Pipit"}, {"ntfs", "For sharing big files with other systems"}, {"exfat", "Understood by nearly every system. Good for USB sticks"}, {"fat32", "Understood everywhere, files up to 4 GB"}, {"efi", "Computers start from it. One per disk is enough"}, {"bios", "Lets older computers start from this disk. 1 MB is enough"}};
       c.text(why.at(sheetFormat), {d.x + 24, y + 36, d.w - 48, 22}, t.dim, {12.5, false, false, false, 0});
       y += 82 - 12;
     }
@@ -670,10 +676,17 @@ class Install : public View {
     c.text(harmless ? "The other partitions stay. A backup is still a good idea." : at.holds.empty() ? "It looks empty. Whatever is on it cannot be recovered." : "It holds " + at.holds + ". That cannot be recovered.", {b.x + 58, b.y + 37, b.w - 74, 22}, t.dim, {12.5});
     zone(c, b, [this](const Mouse&) { sure = !sure; });
   }
+  int seen = -1;
+  string missing;  // Wi-Fi firmware that cannot be part of Pipit
+  double pageIn = 1;
   void paint(Canvas& c) override {
     const Theme& t = theme();
     c.fill({0, 0, w, h}, t.bg);
     titlebar(c, {0, 0, w, BarH});
+    if (seen != int(step)) { seen = int(step); pageIn = 0; }
+    pageIn = approach(pageIn, 1, 0.16);
+    if (pageIn < 1) animate();
+    c.beginFade();
     Rect r{40, BarH + 84, w - 80, h - BarH - 84 - 76};
     Rect mid{w / 2 - 64, BarH + 20, 128, 128};
     switch (step) {
@@ -684,7 +697,7 @@ class Install : public View {
                {w / 2 - 230, mid.y + 196, 460, 120}, t.dim, {14, false, false, true, 0});
         break;
       case Region: title(c, "Keyboard and time", "Set the keyboard before you choose a password."); region(c, r); break;
-      case Internet: title(c, "Internet", "Optional. With a connection, Firefox is installed along with Pipit."); internet(c, r); break;
+      case Internet: title(c, "Internet", "Optional. With a connection, Pipit is installed up to date and with Firefox."); internet(c, r); break;
       case Disk: title(c, "Where to install", editor ? place < 0 ? "Choose the partition for Pipit. Changes are made at once and cannot be undone." : "Changes to partitions are made at once and cannot be undone." : "A whole disk, free space, or one partition. The stick you started from is not listed."); disks(c, r); break;
       case Account: title(c, "Your account", "Pipit is locked with your password."); account(c, r); break;
       case Review: title(c, "Ready to install", edited ? "The partitions are already changed. Pipit itself is not on the disk yet." : "Nothing has been changed yet."); review(c, r); break;
@@ -703,7 +716,7 @@ class Install : public View {
         c.fill({mid.x + 20, mid.y + 20, 88, 88}, rgb(0x2FB457), 44);
         c.icon("check", {mid.x + 42, mid.y + 42, 44, 44}, rgb(0xFFFFFF));
         c.text("Pipit is installed", {40, mid.y + 144, w - 80, 44}, t.ink, {28, true, false, false, 0});
-        c.text("Restart, and take out the USB stick or disc when the screen goes dark. Then log in with your password." + string(access("/run/perch-install/firefox", F_OK) ? "\n\nFirefox is downloaded when you first open it." : ""), {w / 2 - 220, mid.y + 196, 440, 90}, t.dim, {14, false, false, true, 0});
+        c.text("Restart, and take out the USB stick or disc when the screen goes dark. Then log in with your password." + string(access("/run/perch-install/firefox", F_OK) ? string("\n\nFirefox is downloaded when you first open it.") : ""), {w / 2 - 220, mid.y + 196, 440, 90}, t.dim, {14, false, false, true, 0});
         break;
       case Failed:
         c.icon("info", {mid.x + 32, mid.y + 32, 64, 64}, t.warn);
@@ -711,13 +724,14 @@ class Install : public View {
         c.text(trouble, {w / 2 - 260, mid.y + 172, 520, 100}, t.dim, {13.5, false, false, true, 0});
         break;
     }
+    c.endFade(pageIn);
     double y = h - 56;
     if (step > Welcome && step < Working) {
       button(c, {40, y, 110, 36}, "Back", [this] { previous(); });
       for (int i = 0; i < 5; i++) c.fill({w / 2 - 41 + i * 18.0, y + 14, 8, 8}, i + 1 == step ? t.accent : Color{t.ink.r, t.ink.g, t.ink.b, 0.18}, 4);
     }
     if (step < Working) button(c, {w - 150, y, 110, 36}, step == Welcome ? "Start" : step == Review ? "Install" : step == Internet && online == Unreachable ? "Skip" : "Continue", [this] { next(); }, step == Review ? Danger : Primary, ready());
-    if (step == Done) { button(c, {w / 2 - 130, y - 10, 124, 36}, "Later", [] { app.quit(); }); button(c, {w / 2 + 6, y - 10, 124, 36}, "Restart", [] { launch({"systemctl", "reboot"}); }, Primary); }
+    if (step == Done) { button(c, {w / 2 - 130, y - 10, 124, 36}, "Later", [] { app.quit(); }); button(c, {w / 2 + 6, y - 10, 124, 36}, "Restart", [] { launch({"perch-session", "--reboot"}); }, Primary); }
     if (step == Failed) button(c, {w / 2 - 70, y - 10, 140, 36}, "Start Again", [this] { step = Disk; findDrives(); }, Primary);
     paintSheet(c);
     dialog.paint(this, c);

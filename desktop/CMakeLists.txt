@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 project(perch-desktop LANGUAGES CXX)
-set(PERCH_VERSION "0.1.3" CACHE STRING "Release version")
+set(PERCH_VERSION "0.1.4" CACHE STRING "Release version")
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -13,7 +13,7 @@ add_link_options(-Wl,--as-needed)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(DEPS REQUIRED IMPORTED_TARGET x11 xext xrandr xfixes cairo cairo-xlib pangocairo)
 pkg_check_modules(GL REQUIRED IMPORTED_TARGET epoxy xcomposite xdamage)
-pkg_check_modules(IDLE REQUIRED IMPORTED_TARGET xscrnsaver libsystemd)
+pkg_check_modules(IDLE REQUIRED IMPORTED_TARGET xscrnsaver xi libsystemd)
 
 pkg_check_modules(PICTURE REQUIRED IMPORTED_TARGET gdk-pixbuf-2.0)
 pkg_check_modules(PDF REQUIRED IMPORTED_TARGET poppler-glib cairo-pdf gio-2.0)

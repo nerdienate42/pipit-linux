@@ -1,7 +1,9 @@
 // perch-session: prepares the X session, starts and supervises the desktop, and locks the screen.
-//   --lock, --restart, --logout talk to the running session.
+//   --lock, --saver, --restart, --logout, --reboot, --poweroff talk to the running session.
+#include "input.h"
 #include "screens.h"
 #include <X11/Xatom.h>
+#include <X11/cursorfont.h>
 #include <X11/extensions/scrnsaver.h>
 #include <cerrno>
 #include <csignal>
@@ -23,11 +25,11 @@ Part parts[] = {{"perch-wm"}, {"perch-desktop"}, {"perch-panel"}};
 int wake[2];
 char** self;
 
-pid_t spawn(const char* program) {
+pid_t spawn(const char* program, const char* option = nullptr) {
   pid_t p = fork();
   if (!p) {
     for (int s : {SIGTERM, SIGINT, SIGHUP, SIGCHLD}) signal(s, SIG_DFL);
-    execlp(program, program, nullptr);
+    execlp(program, program, option, nullptr);
     _exit(127);
   }
   return p;
@@ -37,8 +39,12 @@ void run(const string& cmd) { if (system(cmd.c_str())) {} }
 // ---- lock
 
 pid_t locker = 0;
-bool locked = false, hasPassword = false, restartLater = false;
+bool leaving = false;
+bool locked = false, saving = false, hasPassword = false, restartLater = false;
 ScreenFit fit;
+Pointers pointers;
+ToolkitSettings toolkits;
+XWindow cover = 0;
 int inhibitor = -1;
 sd_bus* bus = nullptr;
 
@@ -54,8 +60,20 @@ void delaySleep() {  // logind waits for us before the computer sleeps, so the l
 }
 void lock() {
   if (!hasPassword) return allowSleep();
+  if (locked && locker) return;
   locked = true;
-  if (!locker) locker = spawn("perch-lock");
+  if (locker) {  // the screensaver turns into the lock
+    long one = 1;
+    XChangeProperty(app.dpy, app.root, app.atom("_PERCH_LOCK_NOW"), XA_CARDINAL, 32, PropModeReplace, (unsigned char*)&one, 1);
+    XFlush(app.dpy);
+  } else locker = spawn("perch-lock");
+}
+void startSaver() {
+  if (locker || leaving) return;
+  XDeleteProperty(app.dpy, app.root, app.atom("_PERCH_LOCK_NOW"));
+  XSync(app.dpy, False);
+  saving = true;
+  locker = spawn("perch-lock", "--saver");
 }
 void checkPassword(std::function<void()> then = nullptr) {
   app.exec({"passwd", "-S"}, [then](string o, int st) {
@@ -86,8 +104,21 @@ void openBus() {
   app.watch(sd_bus_get_fd(bus), [] { while (sd_bus_process(bus, nullptr) > 0) {} });
 }
 void idleTime() {  // the X server's screen saver clock; players hold it back while a film runs
-  int minutes = config::getInt("lockafter", 10);
-  XSetScreenSaver(app.dpy, minutes > 0 ? std::min(minutes, 500) * 60 : 0, 0, PreferBlanking, DontAllowExposures);
+  int lockAfter = std::clamp(config::getInt("lockafter", 10), 0, 500), saverAfter = std::clamp(config::getInt("saverafter", 5), 0, 500);
+  int minutes = lockAfter && saverAfter ? std::min(lockAfter, saverAfter) : std::max(lockAfter, saverAfter);
+  XSetScreenSaver(app.dpy, minutes * 60, 0, DontPreferBlanking, DontAllowExposures);
+}
+int lockTimer = 0;
+void idle(bool on) {
+  if (lockTimer) app.cancel(lockTimer);
+  lockTimer = 0;
+  if (!on || leaving) return;
+  int lockAfter = std::clamp(config::getInt("lockafter", 10), 0, 500), saverAfter = std::clamp(config::getInt("saverafter", 5), 0, 500);
+  auto shut = [] { lockTimer = 0; checkPassword([] { lock(); }); };
+  if (saverAfter && (!lockAfter || saverAfter <= lockAfter)) startSaver();
+  else return shut();
+  if (lockAfter == saverAfter) shut();
+  else if (lockAfter) lockTimer = app.timer((lockAfter - saverAfter) * 60000, shut);
 }
 
 // ---- parts
@@ -103,6 +134,32 @@ void restart() {
   execvp(self[0], self);
   _exit(1);
 }
+// The picture fades out (the window manager does that), and only then the session or the computer stops
+void fadeOut(bool on) {
+  long one = 1;
+  leaving = on;
+  if (on) XChangeProperty(app.dpy, app.root, app.atom("_PERCH_ENDING"), XA_CARDINAL, 32, PropModeReplace, (unsigned char*)&one, 1);
+  else XDeleteProperty(app.dpy, app.root, app.atom("_PERCH_ENDING"));
+  if (!on && cover) { XUnmapWindow(app.dpy, cover); XSetCloseDownMode(app.dpy, DestroyAll); }
+  XFlush(app.dpy);
+}
+void leave(const string& how) {
+  if (leaving) return;
+  fadeOut(true);
+  app.timer(420, [how] {
+    // Stays black when window manager and session are gone and the X server is not yet: this window outlives us
+    XSetWindowAttributes at{};
+    at.override_redirect = True;
+    at.background_pixel = BlackPixel(app.dpy, app.screen);
+    if (!cover) cover = XCreateWindow(app.dpy, app.root, 0, 0, 16384, 16384, 0, CopyFromParent, InputOutput, CopyFromParent, CWOverrideRedirect | CWBackPixel, &at);
+    XMapRaised(app.dpy, cover);
+    XSetCloseDownMode(app.dpy, RetainPermanent);
+    XSync(app.dpy, False);
+    if (how == "logout") return quit(0);
+    app.exec({"systemctl", how}, [](string, int st) { if (st) fadeOut(false); });
+    app.timer(20000, [] { fadeOut(false); });  // still here: something held it back
+  });
+}
 void startParts() { for (auto& p : parts) if (!p.pid && !p.failed) { p.pid = spawn(p.program); p.started = time(nullptr); } }
 void reap() {
   int st;
@@ -115,7 +172,10 @@ void reap() {
   if (parts[0].failed) return quit(1);
   if (locker && waitpid(locker, &st, WNOHANG) == locker) {
     locker = 0;
-    if (WIFEXITED(st) && !WEXITSTATUS(st)) { locked = false; if (restartLater) restart(); }
+    bool saver = saving;
+    saving = false;
+    if (!locked && saver) idle(false);  // the screensaver ended, and nothing was locked
+    else if (WIFEXITED(st) && !WEXITSTATUS(st)) { locked = false; if (restartLater) restart(); }
     else { usleep(100000); locker = spawn("perch-lock"); }  // it died without a password: cover the screen again
   }
   startParts();
@@ -137,11 +197,12 @@ int tell(const char* what) {
 int main(int argc, char** argv) {
   self = argv;
   if (argc > 1) {
-    for (const char* w : {"LOCK", "RESTART", "LOGOUT"}) if (lower(w) == string(argv[1]).substr(std::min<size_t>(2, strlen(argv[1])))) return tell(w);
-    fprintf(stderr, "Usage: perch-session [--lock | --restart | --logout]\n");
+    for (const char* w : {"LOCK", "SAVER", "RESTART", "LOGOUT", "REBOOT", "POWEROFF"}) if (lower(w) == string(argv[1]).substr(std::min<size_t>(2, strlen(argv[1])))) return tell(w);
+    fprintf(stderr, "Usage: perch-session [--lock | --saver | --restart | --logout | --reboot | --poweroff]\n");
     return 1;
   }
   if (!app.open("perch-session")) return 1;
+  XDefineCursor(app.dpy, app.root, XCreateFontCursor(app.dpy, XC_left_ptr));
   for (const char* d : {"Desktop", "Documents", "Downloads", "Pictures", "Music", "Videos"}) mkdir((home() + "/" + d).c_str(), 0755);
 
   // Toolkits read their font size and scale from here
@@ -151,8 +212,6 @@ int main(int argc, char** argv) {
   XSync(app.dpy, False);
   setenv("XDG_CURRENT_DESKTOP", "Perch", 1);
   setenv("XDG_SESSION_TYPE", "x11", 1);
-  setenv("XCURSOR_THEME", "Adwaita", 1);
-  setenv("XCURSOR_SIZE", px.c_str(), 1);
   run("dbus-update-activation-environment --systemd DISPLAY XAUTHORITY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XCURSOR_THEME XCURSOR_SIZE >/dev/null 2>&1");
   run("xset -b dpms 0 0 900 2>/dev/null");
   string res = config::get("resolution");
@@ -184,33 +243,45 @@ int main(int argc, char** argv) {
   int saver = -1000, err;
   if (XScreenSaverQueryExtension(app.dpy, &saver, &err)) XScreenSaverSelectInput(app.dpy, app.root, ScreenSaverNotifyMask);
   app.filter = [&](XEvent& e) {
+    if (pointers.event(e)) return true;
     if (fit.event(e)) return true;
     if (e.type == saver + ScreenSaverNotify) {
-      if (((XScreenSaverNotifyEvent&)e).state == ScreenSaverOn && config::getInt("lockafter", 10) > 0) checkPassword([] { lock(); });
+      if (((XScreenSaverNotifyEvent&)e).state == ScreenSaverOn) idle(true); else if (!locker) idle(false);
       return true;
     }
     if (e.type == ClientMessage && e.xclient.message_type == app.atom("_PERCH_SESSION")) {
       Atom a = Atom(e.xclient.data.l[0]);
       if (a == app.atom("LOCK")) checkPassword([] { lock(); });
+      else if (a == app.atom("SAVER")) app.timer(400, startSaver);  // once the pointer that asked for it has come to rest
       else if (a == app.atom("RESTART")) restart();
-      else if (a == app.atom("LOGOUT") && !locked) quit(0);
+      else if (locked) return true;
+      else if (a == app.atom("LOGOUT")) leave("logout");
+      else if (a == app.atom("REBOOT")) leave("reboot");
+      else if (a == app.atom("POWEROFF")) leave("poweroff");
       return true;
     }
     if (e.type == PropertyNotify && e.xproperty.atom == app.atom("_PERCH_LOCKED") && e.xproperty.state == PropertyNewValue && locked) {
       Atom t; int f; unsigned long n, left; unsigned char* d = nullptr;
       if (XGetWindowProperty(app.dpy, app.root, e.xproperty.atom, 0, 1, False, XA_CARDINAL, &t, &f, &n, &left, &d) == Success && d) {
-        if (n && *(long*)d == 2) app.timer(150, allowSleep);  // a moment for the picture to reach the screen
+        if (n && *(long*)d == 2) app.timer(500, allowSleep);  // the lock screen fades in, and nothing else may be left in the picture
         XFree(d);
       }
       return true;
     }
     return false;
   };
-  app.onConfig = idleTime;
+  app.onConfig = [] { idleTime(); pointers.apply(); toolkits.apply(); };
+  XDeleteProperty(app.dpy, app.root, app.atom("_PERCH_ENDING"));
+  pointers.start();
+  toolkits.start();
   idleTime();
   checkPassword();
   openBus();
   startParts();
+  if (liveSession() && !getenv("PERCH_WELCOMED")) {  // what most people start the stick for. Closing it leaves the desktop to look around
+    setenv("PERCH_WELCOMED", "1", 1);
+    app.timer(2500, [] { launch({"perch-install"}); });
+  }
   fit.settled = [] { if (app.wantedScale() != app.scale) restart(); };  // a Retina window became an ordinary one, or the other way
   fit.start();
   app.timer(2000, reap, true);  // in case a signal was missed

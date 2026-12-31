@@ -82,6 +82,7 @@ static const LineIcon lineIcons[] = {
   {"bolt", "", "M13 3 L5.5 13.5 H11 L10 21 L18 10 H12.5 Z"},
   {"paint", "M4 20 C4 16.5 5.5 15 8 15 C9.8 15 11 16.2 11 17.7 C11 20 8 20.5 4 20 Z M9 14.5 L18 4.5 L20 6.5 L11 16", ""},
   {"display", "M3 5 H21 V16.5 H3 Z M12 16.5 V20 M8 20 H16", ""},
+  {"mouse", "M12 2.8 C8.4 2.8 6 5.4 6 9 V15 C6 18.6 8.4 21.2 12 21.2 C15.6 21.2 18 18.6 18 15 V9 C18 5.4 15.6 2.8 12 2.8 Z M12 6.8 V10.2", ""},
   {"keyboard", "M2.5 7 H21.5 V17.5 H2.5 Z M6 10.5 H7 M9.5 10.5 H10.5 M13 10.5 H14 M16.8 10.5 H17.8 M8 14 H16", ""},
   {"clock", "O 12 12 8.5 M12 7 V12 L15.5 14", ""},
   {"info", "O 12 12 8.5 M12 11 V16.5", "O 12 8 1.1"},
@@ -130,14 +131,16 @@ static void drawLine(cairo_t* cr, const LineIcon& i, Color ink, double width) {
 
 // ---------------------------------------------------------------- application artwork, on a 24 unit grid
 
-static void tile(Canvas& c, Color top, Color bottom) {
+static void tile(Canvas& c, Color top, Color bottom, bool own = false) {  // own: these colours are already meant for the mode in use
+  const bool night = theme().dark;
+  if (night && !own) { top = mix(top, rgb(0x0B0D16), 0.30); bottom = mix(bottom, rgb(0x0B0D16), 0.36); }
   Rect r{1.4, 1.4, 21.2, 21.2};
   c.fill({r.x + 0.1, r.y + 0.5, r.w - 0.2, r.h}, rgb(0x000000, 0.13), 5.3);
   c.gradient(r, 5.3, top, bottom);
   cairo_pattern_t* p = cairo_pattern_create_linear(0, r.y, 0, r.y + r.h);  // light caught on the rim
-  cairo_pattern_add_color_stop_rgba(p, 0, 1, 1, 1, 0.65);
+  cairo_pattern_add_color_stop_rgba(p, 0, 1, 1, 1, night ? 0.34 : 0.65);
   cairo_pattern_add_color_stop_rgba(p, 0.4, 1, 1, 1, 0.10);
-  cairo_pattern_add_color_stop_rgba(p, 1, 1, 1, 1, 0.22);
+  cairo_pattern_add_color_stop_rgba(p, 1, 1, 1, 1, night ? 0.12 : 0.22);
   c.stroke(r, rgb(0xFFFFFF, 0), 5.3, 0.4);
   cairo_set_source(c.cr, p);
   cairo_set_line_width(c.cr, 0.4);
@@ -177,18 +180,19 @@ static void folder(Canvas& c, double, Color back, Color top, Color bottom) {
   c.fill({3.2, 8.35, 17.6, 0.35}, rgb(0xFFFFFF, 0.55), 0.17);
 }
 static bool appArt(Canvas& c, const string& n) {
+  const bool night = theme().dark;
   cairo_t* cr = c.cr;
   if (n == "perch-files") {
     tile(c, rgb(0x6EC3FF), rgb(0x1E6FE6));
     shape(c, "M6.6 6.6 H10 L11.6 8.2 H17.4 C18.2 8.2 18.8 8.8 18.8 9.6 V13 H5.2 V8 C5.2 7.2 5.8 6.6 6.6 6.6 Z", rgb(0xFFFFFF, 0.62), rgb(0xFFFFFF, 0.62), 6, 13);
     shape(c, "M6.4 10 H17.6 C18.3 10 18.8 10.5 18.8 11.2 V16.2 C18.8 17 18.2 17.6 17.4 17.6 H6.6 C5.8 17.6 5.2 17 5.2 16.2 V11.2 C5.2 10.5 5.7 10 6.4 10 Z", rgb(0xFFFFFF), rgb(0xDCEBFF), 10, 17.6);
   } else if (n == "perch-term") {
-    tile(c, rgb(0x4A4A54), rgb(0x141418));
+    tile(c, rgb(0x4A4A54), rgb(0x141418), true);
     penLine(c, "M6.6 8.4 L10.1 11.9 L6.6 15.4", rgb(0xFFFFFF), 1.55);
     penLine(c, "M12.2 15.6 H17.2", rgb(0x5BE08A), 1.55);
   } else if (n == "perch-edit") {
-    tile(c, rgb(0xFFFFFF), rgb(0xE4E6EE));
-    penLine(c, "M6.4 7.6 H16.4 M6.4 10.8 H13.6 M6.4 14 H11 M6.4 17.2 H9.4", rgb(0xB4B8C6), 1.05);
+    tile(c, night ? rgb(0x484A58) : rgb(0xFFFFFF), night ? rgb(0x20212B) : rgb(0xE4E6EE), true);
+    penLine(c, "M6.4 7.6 H16.4 M6.4 10.8 H13.6 M6.4 14 H11 M6.4 17.2 H9.4", night ? rgb(0x9296A8) : rgb(0xB4B8C6), 1.05);
     cairo_save(cr);
     cairo_translate(cr, 14.6, 13.6);
     cairo_rotate(cr, M_PI / 4);
@@ -198,7 +202,7 @@ static bool appArt(Canvas& c, const string& n) {
     shape(c, "M-1.35 -6.2 H1.35 V-7 C1.35 -7.6 1 -7.9 0.5 -7.9 H-0.5 C-1 -7.9 -1.35 -7.6 -1.35 -7 Z", rgb(0xF2708A), rgb(0xF2708A), -8, -6);
     cairo_restore(cr);
   } else if (n == "perch-settings") {
-    tile(c, rgb(0xB9BDC9), rgb(0x666B7A));
+    tile(c, night ? rgb(0x5A5E6C) : rgb(0xB9BDC9), night ? rgb(0x262932) : rgb(0x666B7A), true);
     cairo_new_path(cr);
     const int teeth = 10;
     for (int i = 0; i < teeth; i++) {
@@ -210,10 +214,10 @@ static bool appArt(Canvas& c, const string& n) {
     cairo_new_sub_path(cr);
     cairo_arc_negative(cr, 12, 12, 2.5, 2 * M_PI, 0);
     cairo_close_path(cr);
-    c.color(rgb(0xFFFFFF));
+    c.color(night ? rgb(0xD9DCE6) : rgb(0xFFFFFF));
     cairo_fill(cr);
   } else if (n == "perch-monitor") {
-    tile(c, rgb(0x2B3350), rgb(0x10131F));
+    tile(c, rgb(0x2B3350), rgb(0x10131F), true);
     penLine(c, "M4.6 8 H19.4 M4.6 12 H19.4 M4.6 16 H19.4", rgb(0xFFFFFF, 0.09), 0.4);
     penLine(c, "M4.6 13.2 H8 L10 8 L12.8 16.8 L14.8 11.4 H19.4", rgb(0x3FE0C5), 1.35);
   } else if (n == "perch-view") {
@@ -242,17 +246,17 @@ static bool appArt(Canvas& c, const string& n) {
     penLine(c, "M12 5.6 V13.2 M8.8 10.2 L12 13.4 L15.2 10.2", rgb(0xFFFFFF), 1.6);
     shape(c, "M6.2 15.4 H17.8 C18.4 15.4 18.8 15.8 18.8 16.4 V17.4 C18.8 18 18.4 18.4 17.8 18.4 H6.2 C5.6 18.4 5.2 18 5.2 17.4 V16.4 C5.2 15.8 5.6 15.4 6.2 15.4 Z", rgb(0xFFFFFF, 0.95), rgb(0xFFFFFF, 0.8), 15, 18.4);
   } else if (n == "perch-launcher") {
-    tile(c, rgb(0xFFFFFF), rgb(0xDDE2EE));
+    tile(c, night ? rgb(0x474A5C) : rgb(0xFFFFFF), night ? rgb(0x1C1E2A) : rgb(0xDDE2EE), true);
     static const unsigned k[] = {0xFF6B5E, 0xFFB02E, 0x35C759, 0x2FA8FF, 0x7B61FF, 0xFF5FA2, 0x20C5B5, 0x5E6A82, 0xFF8A3D};
     for (int i = 0; i < 9; i++) c.gradient({5.5 + (i % 3) * 4.7, 5.5 + (i / 3) * 4.7, 3.6, 3.6}, 1.15, mix(rgb(k[i]), rgb(0xFFFFFF), 0.18), rgb(k[i]));
   } else if (n == "perch-trash" || n == "perch-trash-full") {
-    shape(c, "M4.6 6.4 H19.4 L18.2 20.4 C18.1 21.5 17.4 22 16.4 22 H7.6 C6.6 22 5.9 21.5 5.8 20.4 Z", rgb(0xFFFFFF, 0.72), rgb(0xD6DBE6, 0.88), 6, 22);
+    shape(c, "M4.6 6.4 H19.4 L18.2 20.4 C18.1 21.5 17.4 22 16.4 22 H7.6 C6.6 22 5.9 21.5 5.8 20.4 Z", night ? rgb(0x8E94A8, 0.62) : rgb(0xFFFFFF, 0.72), night ? rgb(0x4A4F61, 0.85) : rgb(0xD6DBE6, 0.88), 6, 22);
     if (n == "perch-trash-full") shape(c, "M6.2 6.4 L8 3.4 L11 5 L13.4 2.6 L16 4.6 L18 6.4 Z", rgb(0xFFFFFF), rgb(0xE8EAF0), 2.6, 6.4);
-    penLine(c, "M8.6 9.4 L9.2 19 M12 9.4 V19 M15.4 9.4 L14.8 19", rgb(0x7D8496, 0.55), 0.8);
-    c.fill({3.6, 5.6, 16.8, 1.5}, rgb(0xF4F6FA), 0.75);
+    penLine(c, "M8.6 9.4 L9.2 19 M12 9.4 V19 M15.4 9.4 L14.8 19", night ? rgb(0xD3D8E6, 0.45) : rgb(0x7D8496, 0.55), 0.8);
+    c.fill({3.6, 5.6, 16.8, 1.5}, night ? rgb(0xA3A9BC) : rgb(0xF4F6FA), 0.75);
     c.stroke({3.6, 5.6, 16.8, 1.5}, rgb(0x7D8496, 0.35), 0.75, 0.25);
   } else if (n == "perch-logo") {
-    tile(c, rgb(0x46D0C8), rgb(0x1566D8));
+    tile(c, rgb(0x46D0C8), rgb(0x1566D8), true);
     c.icon("bird", {4.6, 4.8, 14.8, 14.8}, rgb(0xFFFFFF));
   } else return false;
   return true;
@@ -321,7 +325,7 @@ void drawAppIcon(Canvas& c, const string& icon, const string& name, Rect r) {
 // ---------------------------------------------------------------- wallpaper
 
 const vector<string>& wallpaperNames() {
-  static const vector<string> v{"tide", "bloom", "night", "sand", "moor", "dusk"};
+  static const vector<string> v{"tide", "bloom", "lagoon", "meadow", "sand", "night", "aurora", "ember", "graphite", "moor", "dawn", "frost", "dusk", "moonlight", "perch", "flock", "chorus"};
   return v;
 }
 
@@ -342,12 +346,17 @@ double ridge(double x, unsigned seed) {
 }  // namespace
 
 // Layered silk: each sheet lies below a flowing curve, catches light along its edge and shades the one behind.
-struct Silk { unsigned sky[2]; unsigned sheet[6][2]; };
+struct Silk { unsigned sky[2]; unsigned sheet[6][2]; double shift = 0; bool flip = false; };  // shift and flip fold the same cloth differently
 static const std::map<string, Silk> silks{
   {"tide", {{0xBFE6FF, 0xFFE9DC}, {{0x9AD8FF, 0xCFE9FF}, {0x54B4FF, 0x9C8CFF}, {0x2A86F5, 0x5AC8FA}, {0x1B5FE0, 0x7A5CF0}, {0x1140B8, 0x2C8BEF}, {0x0A2A86, 0x1A56C8}}}},
   {"bloom", {{0xFFE3D4, 0xFFD0E2}, {{0xFFC3A8, 0xFFD9C8}, {0xFF9A8B, 0xFF8FB8}, {0xF7658B, 0xFFA07A}, {0xD9468F, 0x9C5CF0}, {0x9A36A8, 0xE0508A}, {0x54207E, 0x9A3AA0}}}},
   {"night", {{0x0B1030, 0x1C1B4A}, {{0x1A1F5C, 0x2A2470}, {0x2B2C8C, 0x4A2F9C}, {0x1D3FA8, 0x5A3CC0}, {0x15307E, 0x2E5CC8}, {0x101F58, 0x25409A}, {0x080E2C, 0x15235E}}}},
   {"sand", {{0xEFF1F4, 0xF8EFE6}, {{0xE9E2DA, 0xF6EBDF}, {0xDCCFC2, 0xF0DCC6}, {0xC9BBB0, 0xE6CDB4}, {0xA9A3A4, 0xD2BCA8}, {0x7E8088, 0xB3A59C}, {0x55596A, 0x8A8488}}}},
+  {"lagoon", {{0xD8F6EE, 0xFDF3DC}, {{0xA6EBDD, 0xDDF7E6}, {0x5AD6C8, 0x8FE3B0}, {0x1FB3B4, 0x6BD9C2}, {0x0F8FA6, 0x3FBF9E}, {0x0B6C8E, 0x2AA0A8}, {0x0A466B, 0x1B7A92}}, 1.9, true}},
+  {"meadow", {{0xEAF6D8, 0xFFF6D2}, {{0xD3EDA6, 0xF6F2B0}, {0xA5D86C, 0xF2DC6A}, {0x6CBF5B, 0xC3D95A}, {0x3F9F5C, 0x93C757}, {0x23785A, 0x5BA85A}, {0x174F4A, 0x37805A}}, 3.7}},
+  {"aurora", {{0x050B1C, 0x0B2233}, {{0x0C2A3E, 0x10494A}, {0x0F5A5E, 0x23A27A}, {0x157A78, 0x5BE0A0}, {0x23508E, 0x3BC4A8}, {0x2A2C70, 0x4A58C0}, {0x0E1234, 0x272F74}}, 4.6, true}},
+  {"ember", {{0x1A0B12, 0x3A1420}, {{0x43162A, 0x6E2030}, {0x7E1F38, 0xC2473A}, {0xB3363C, 0xF58A3C}, {0x8C2446, 0xE0603C}, {0x541A40, 0xA23248}, {0x240E22, 0x5A1C38}}, 2.8}},
+  {"graphite", {{0x17181C, 0x24262C}, {{0x2B2D34, 0x3A3D46}, {0x3B3E48, 0x565A67}, {0x4A4E5A, 0x6E7382}, {0x363943, 0x5A5F6D}, {0x24262E, 0x40444F}, {0x131419, 0x2A2D35}}, 5.5, true}},
 };
 static void drawSilk(cairo_t* cr, int W, int H, const Silk& s) {
   cairo_surface_t* img = cairo_image_surface_create(CAIRO_FORMAT_RGB24, W, H);
@@ -360,7 +369,9 @@ static void drawSilk(cairo_t* cr, int W, int H, const Silk& s) {
   for (int i = 0; i < 6; i++) {
     Sheet t{vector<float>(W), vector<float>(W), rgb(s.sheet[i][0]), rgb(s.sheet[i][1])};
     auto f = [&](double u) {
-      return (base[i] + tilt[i] * (u - 0.8) + amp[i] * (0.72 * std::sin(freq[i] * u + phase[i]) + 0.28 * std::sin(freq[i] * 2.3 * u + phase[i] * 1.7))) * H; };
+      if (s.flip) u = double(W) / H - u;
+      u += s.shift * 0.35;
+      return (base[i] + tilt[i] * (u - s.shift * 0.35 - 0.8) + amp[i] * (0.72 * std::sin(freq[i] * u + phase[i]) + 0.28 * std::sin(freq[i] * 2.3 * u + phase[i] * 1.7))) * H; };
     for (int x = 0; x < W; x++) {
       double u = double(x) / H, y = f(u), dy = (f(u + 1.0 / H) - y);
       t.y[x] = float(y);
@@ -405,7 +416,7 @@ static void drawSilk(cairo_t* cr, int W, int H, const Silk& s) {
 }
 
 bool wallpaperDark(const string& name) {
-  if (name.empty() || name[0] != '/') return name == "night" || name == "dusk";
+  if (name.empty() || name[0] != '/') return name == "night" || name == "dusk" || name == "aurora" || name == "ember" || name == "graphite" || name == "moonlight" || name == "flock";
   cairo_surface_t* s = cairo_image_surface_create(CAIRO_FORMAT_RGB24, 32, 32);
   cairo_t* cr = cairo_create(s);
   drawWallpaper(cr, 32, 32, name);
@@ -416,6 +427,63 @@ bool wallpaperDark(const string& name) {
   for (int i = 0; i < 32 * 3; i++) sum += d[i * 4] + 2 * d[i * 4 + 1] + d[i * 4 + 2];
   cairo_surface_destroy(s);
   return sum / (32 * 3 * 4) < 135;
+}
+
+double mountainRidge(double x, unsigned seed) { return ridge(x, seed); }
+void drawFlyingBird(cairo_t* cr, double x, double y, double span, double lift, double lean, Color c) {
+  double u = span / 2, t = -0.62 * lift;  // wing tips
+  cairo_save(cr);
+  cairo_translate(cr, x, y);
+  cairo_rotate(cr, lean);
+  cairo_scale(cr, u, u);
+  cairo_new_path(cr);
+  cairo_move_to(cr, -1, t);
+  cairo_curve_to(cr, -0.72, t * 0.98 - 0.20, -0.34, t * 0.35 - 0.24, -0.06, -0.07);
+  cairo_curve_to(cr, -0.02, -0.11, 0.02, -0.11, 0.06, -0.07);
+  cairo_curve_to(cr, 0.34, t * 0.35 - 0.24, 0.72, t * 0.98 - 0.20, 1, t);
+  cairo_curve_to(cr, 0.74, t * 0.80 - 0.02, 0.38, t * 0.25 + 0.02, 0.10, 0.10);
+  cairo_curve_to(cr, 0.07, 0.20, 0.05, 0.25, 0, 0.27);
+  cairo_curve_to(cr, -0.05, 0.25, -0.07, 0.20, -0.10, 0.10);
+  cairo_curve_to(cr, -0.38, t * 0.25 + 0.02, -0.74, t * 0.80 - 0.02, -1, t);
+  cairo_close_path(cr);
+  cairo_restore(cr);
+  cairo_set_source_rgba(cr, c.r, c.g, c.b, c.a);
+  cairo_fill(cr);
+}
+// A pipit whose feet are at x, y
+static void sitting(cairo_t* cr, double x, double y, double size, Color c, bool left) {
+  cairo_save(cr);
+  cairo_translate(cr, x, y);
+  double k = size / 18;
+  cairo_scale(cr, left ? -k : k, k);
+  cairo_translate(cr, -13, -20.8);
+  cairo_set_source_rgba(cr, c.r, c.g, c.b, c.a);
+  cairo_new_path(cr); path(cr, Bird); cairo_fill(cr);
+  cairo_set_line_width(cr, 0.7);
+  cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+  cairo_new_path(cr); path(cr, "M11.6 17 L12 20.8 M14.4 16.6 L14.2 20.8"); cairo_stroke(cr);
+  cairo_restore(cr);
+}
+static void branch(cairo_t* cr, double w, double h, Color c) {
+  cairo_save(cr);
+  cairo_translate(cr, w, 0);
+  cairo_scale(cr, h, h);  // measured from the right edge, in heights of the screen
+  cairo_set_source_rgba(cr, c.r, c.g, c.b, c.a);
+  cairo_new_path(cr);
+  path(cr, "M0.02 0.50 C-0.16 0.575 -0.34 0.590 -0.52 0.600 C-0.70 0.612 -0.84 0.640 -0.98 0.700 C-0.84 0.655 -0.70 0.632 -0.52 0.624 C-0.32 0.618 -0.14 0.612 0.02 0.560 Z");
+  cairo_fill(cr);
+  path(cr, "M-0.70 0.636 C-0.79 0.612 -0.86 0.565 -0.90 0.515 C-0.85 0.552 -0.78 0.595 -0.66 0.622 Z M-0.24 0.590 C-0.30 0.640 -0.33 0.700 -0.34 0.770 C-0.31 0.700 -0.27 0.645 -0.19 0.600 Z");
+  cairo_fill(cr);
+  auto leaf = [&](double x, double y, double size, double turn) {
+    cairo_save(cr);
+    cairo_translate(cr, x, y); cairo_rotate(cr, turn); cairo_scale(cr, size, size);
+    cairo_new_path(cr); path(cr, "M0 0 C0.25 -0.32 0.7 -0.34 1 0 C0.7 0.26 0.25 0.26 0 0 Z");
+    cairo_restore(cr);
+    cairo_fill(cr);
+  };
+  leaf(-0.90, 0.517, 0.075, -2.3); leaf(-0.86, 0.555, 0.065, -1.2); leaf(-0.975, 0.697, 0.085, 2.6); leaf(-0.88, 0.663, 0.065, 1.7);
+  leaf(-0.34, 0.765, 0.080, 1.9); leaf(-0.33, 0.715, 0.065, 0.5); leaf(-0.315, 0.670, 0.060, 2.7); leaf(-0.13, 0.565, 0.075, -1.1);
+  cairo_restore(cr);
 }
 
 void drawWallpaper(cairo_t* cr, double w, double h, const string& name) {
@@ -435,19 +503,28 @@ void drawWallpaper(cairo_t* cr, double w, double h, const string& name) {
     cairo_surface_destroy(s);
   }
   auto silk = silks.find(name);
-  if (silk != silks.end() || (name != "moor" && name != "dusk")) return drawSilk(cr, int(w), int(h), silk != silks.end() ? silk->second : silks.at("tide"));
-  struct Scheme { unsigned top, mid, low, far, near, sun; double sunY; };
-  Scheme s{0x7FA8A6, 0xC9D6C3, 0xF0E2BE, 0x8FB0A4, 0x12322A, 0xFFF4D6, 0.36};
-  if (name == "dusk") s = {0x26304F, 0x7A5570, 0xE39A72, 0x7E5F78, 0x191C2E, 0xFFD9A8, 0.50};
+  struct Scheme { unsigned top, mid, low, far, near, sun; double sunY, sunX = 0.70; int seed = 0; double size = 1; };
+  static const std::map<string, Scheme> lands{
+    {"moor", {0x7FA8A6, 0xC9D6C3, 0xF0E2BE, 0x8FB0A4, 0x12322A, 0xFFF4D6, 0.36}},
+    {"dusk", {0x26304F, 0x7A5570, 0xE39A72, 0x7E5F78, 0x191C2E, 0xFFD9A8, 0.50}},
+    {"dawn", {0x8FA9D8, 0xF2C4CC, 0xFFE3C4, 0xC9A5BE, 0x3A2C52, 0xFFF1DC, 0.42, 0.30, 5}},
+    {"frost", {0x6F9FCB, 0xBFD9EA, 0xEEF5F8, 0xA9C6DA, 0x1D3E5E, 0xFFFFFF, 0.28, 0.62, 9}},
+    {"moonlight", {0x060A1C, 0x14224A, 0x37517F, 0x2C4470, 0x060913, 0xF2F4FF, 0.24, 0.34, 13}},
+    {"perch", {0x9CC7DF, 0xF3DCD2, 0xFFE9CF, 0xB9C6D2, 0x33506A, 0xFFF6E4, 0.38, 0.28, 21, 1.5}},
+    {"flock", {0x3A2B5E, 0xC05A6E, 0xFFB26B, 0x9A5570, 0x1E1734, 0xFFE2B0, 0.44, 0.62, 27, 3.0}},
+    {"chorus", {0x8CCFC4, 0xDDEFD8, 0xFFF3D0, 0xA9CFC0, 0x1F5560, 0xFFFFFF, 0.30, 0.78, 33, 1.2}}};
+  auto land = lands.find(name);
+  if (land == lands.end()) return drawSilk(cr, int(w), int(h), silk != silks.end() ? silk->second : silks.at("tide"));
+  const Scheme& s = land->second;
   cairo_pattern_t* g = cairo_pattern_create_linear(0, 0, 0, h * 0.72);
   auto stop = [&](double o, Color c) { cairo_pattern_add_color_stop_rgba(g, o, c.r, c.g, c.b, c.a); };
   stop(0, rgb(s.top)); stop(0.55, rgb(s.mid)); stop(1, rgb(s.low));
   cairo_set_source(cr, g);
   cairo_paint(cr);
   cairo_pattern_destroy(g);
-  double sx = w * 0.70, sy = h * s.sunY, sr = h * 0.055;
-  g = cairo_pattern_create_radial(sx, sy, sr, sx, sy, sr * 7);
-  stop(0, rgb(s.sun, 0.45)); stop(1, rgb(s.sun, 0));
+  double sx = w * s.sunX, sy = h * s.sunY, sr = h * 0.055 * s.size;
+  g = cairo_pattern_create_radial(sx, sy, sr, sx, sy, sr * (s.size > 2 ? 3.6 : 7));
+  stop(0, rgb(s.sun, 0.42)); stop(0.3, rgb(s.sun, 0.20)); stop(0.65, rgb(s.sun, 0.05)); stop(1, rgb(s.sun, 0));
   cairo_set_source(cr, g);
   cairo_paint(cr);
   cairo_pattern_destroy(g);
@@ -460,7 +537,7 @@ void drawWallpaper(cairo_t* cr, double w, double h, const string& name) {
     double t = double(i) / (layers - 1), base = h * (0.50 + 0.09 * i), amp = h * (0.20 - 0.012 * i), f = 3.2 - 0.25 * i;
     Color c = mix(rgb(s.far), rgb(s.near), std::pow(t, 0.8)), foot = mix(c, rgb(s.low), 0.30 * (1 - t));
     cairo_move_to(cr, 0, h);
-    for (double x = 0; x <= w + 2; x += 2) cairo_line_to(cr, x, base + amp * 0.5 - amp * ridge(x / h * f * 0.56 + i * 11.3, 40 + i * 17));
+    for (double x = 0; x <= w + 2; x += 2) cairo_line_to(cr, x, base + amp * 0.5 - amp * ridge(x / h * f * 0.56 + i * 11.3, unsigned(40 + i * 17 + s.seed * 101)));
     cairo_line_to(cr, w + 2, h);
     cairo_close_path(cr);
     g = cairo_pattern_create_linear(0, base - amp * 0.4, 0, base + h * 0.16);
@@ -468,6 +545,34 @@ void drawWallpaper(cairo_t* cr, double w, double h, const string& name) {
     cairo_set_source(cr, g);
     cairo_fill(cr);
     cairo_pattern_destroy(g);
+  }
+  if (name == "perch") {  // one pipit, close by, on a branch
+    Color ink = rgb(0x22314A);
+    branch(cr, w, h, ink);
+    sitting(cr, w * 0.665, h * 0.602, h * 0.34, ink, false);
+  } else if (name == "flock") {
+    Rng r{77};
+    for (int i = 0; i < 17; i++) {
+      double row = (i + 1) / 2, side = i % 2 ? 1 : -1, k = h * 0.047 * (1 + 0.25 * r.next());
+      drawFlyingBird(cr, sx - sr * 0.55 + (row * 0.075 + 0.012 * r.next()) * h * (side > 0 ? -1.0 : 1.05), sy - sr * 0.35 + (row * 0.034 + 0.014 * r.next()) * h * (side > 0 ? 1.0 : 0.62), k, r.next() * 1.7 - 0.7, 0.10, rgb(0x1E1734));
+    }
+  } else if (name == "chorus") {  // a row of them on two wires
+    Color ink = rgb(0x1C4450);
+    Rng r{5};
+    for (int i = 0; i < 2; i++) {
+      auto wire = [&](double u) { return h * (0.40 + 0.105 * i + 0.05 * (1 - std::pow(2 * u - 0.75 - 0.2 * i, 2)) - 0.03 * u); };
+      cairo_new_path(cr);
+      for (double u = 0; u <= 1.001; u += 0.01) cairo_line_to(cr, u * w, wire(u));
+      cairo_set_source_rgb(cr, ink.r, ink.g, ink.b);
+      cairo_set_line_width(cr, h * 0.0026);
+      cairo_stroke(cr);
+      double u = i ? 0.33 : 0.12;
+      for (int n = i ? 5 : 6; n > 0; n--) {
+        double k = h * (0.066 + 0.014 * r.next());
+        sitting(cr, u * w, wire(u) + h * 0.001, k, ink, r.next() < 0.4);
+        u += 0.052 + 0.075 * r.next();
+      }
+    }
   }
 }
 

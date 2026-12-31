@@ -1,6 +1,7 @@
 // perch-greeter: the login screen. greetd checks the password and starts the session; this only asks.
 #include "login.h"
 #include "screens.h"
+#include <X11/cursorfont.h>
 #include <cstring>
 #include <pwd.h>
 #include <sys/socket.h>
@@ -51,6 +52,7 @@ class Greeter : public LoginView {
     string last = trim(readFile("/var/lib/greetd/last-user"));
     for (size_t i = 0; i < users.size(); i++) if (users[i].name == last) at = i;
     pick(at);
+    fadeIn();
     show();
     grabInput();
     eachMinute(this);
@@ -114,7 +116,7 @@ class Greeter : public LoginView {
       step = Starting;
       writeFile("/var/lib/greetd/last-user", user);
       send(string("{\"type\":\"start_session\",\"cmd\":[\"") + Session + "\"],\"env\":[]}");
-    } else if (type == "success") app.quit(0);  // greetd starts the session once we are gone
+    } else if (type == "success") fadeOut([] { app.quit(0); });  // greetd starts the session once we are gone
     else {
       bool wrong = member(m, "error_type") == "auth_error";
       rejected(wrong ? "That password is not right" : "Login is not possible: " + member(m, "description"));
@@ -123,8 +125,8 @@ class Greeter : public LoginView {
     }
   }
   vector<Foot> feet() override {
-    return {{"moon", "Sleep", [] { launch({"systemctl", "suspend"}); }}, {"refresh", "Restart", [] { launch({"systemctl", "reboot"}); }},
-            {"power", "Shut Down", [] { launch({"systemctl", "poweroff"}); }}};
+    return {{"moon", "Sleep", [] { launch({"systemctl", "suspend"}); }}, {"refresh", "Restart", [this] { fadeOut([] { launch({"systemctl", "reboot"}); }); }},
+            {"power", "Shut Down", [this] { fadeOut([] { launch({"systemctl", "poweroff"}); }); }}};
   }
   void extra(Canvas& c, double mid, double y) override {
     if (users.size() < 2) return;
@@ -144,6 +146,7 @@ class Greeter : public LoginView {
 
 int main() {
   if (!app.open("perch-greeter")) return 1;
+  XDefineCursor(app.dpy, app.root, XCreateFontCursor(app.dpy, XC_left_ptr));
   if (const char* d = getenv("XDG_RUNTIME_DIR")) writeFile(string(d) + "/greeter-shown", "1");
   XSelectInput(app.dpy, app.root, PropertyChangeMask | StructureNotifyMask);
   Greeter g;

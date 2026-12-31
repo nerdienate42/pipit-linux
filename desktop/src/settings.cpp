@@ -20,7 +20,7 @@ App& app = App::get();
 
 class Settings : public View {
  public:
-  enum Page { Appearance, Displays, SoundPage, Bluetooth, Keyboard, Printers, Security, Updates, Clock, About, Count } page = Appearance;
+  enum Page { Appearance, Displays, SoundPage, Bluetooth, Pointer, Keyboard, Printers, Security, Updates, Clock, About, Count } page = Appearance;
   struct Mode { string output, size; bool current; };
   struct Output { string name; vector<Mode> modes; string wants = ""; };  // wants: the size it prefers
   vector<Output> outputs;
@@ -36,7 +36,7 @@ class Settings : public View {
   Dialog dialog;
 
   explicit Settings(const string& start) : View("Settings", 820, 600) {
-    static const char* ids[] = {"appearance", "display", "sound", "bluetooth", "keyboard", "printers", "security", "updates", "time", "about"};
+    static const char* ids[] = {"appearance", "display", "sound", "bluetooth", "pointer", "keyboard", "printers", "security", "updates", "time", "about"};
     for (int i = 0; i < Count; i++) if (start == ids[i]) page = Page(i);
     search.placeholder = "Search cities";
     search.onChange = [this] { scroll = 0; };
@@ -48,7 +48,9 @@ class Settings : public View {
     opened();
     show();
   }
+  double pageIn = 1;
   void opened() {
+    pageIn = 0;
     scroll = 0;
     note = "";
     noteBad = false;
@@ -286,7 +288,7 @@ class Settings : public View {
   int updateTimer = 0, updateDone = 0;
   string updateText, freshDesktop;
   time_t lastCheck = 0;
-  static bool live() { return !access("/run/live/medium", F_OK); }
+  static bool live() { return liveSession(); }
   void readUpdates() {
     autoOn = readFile("/etc/apt/apt.conf.d/20auto-upgrades").find("Unattended-Upgrade \"1\"") != string::npos;
     needsRestart = !access("/run/reboot-required", F_OK);
@@ -371,7 +373,7 @@ class Settings : public View {
     } else {
       c.text(!note.empty() ? note : needsDesktop && !n && !needsRestart ? "Restart it to see the changes. Your programs stay open." : b, {r.x + 78, r.y + 46, r.w - (n ? 218 : 240), 24}, noteBad ? t.warn : t.dim, {12.5});
       if (n) button(c, {r.x + r.w - 130, r.y + 29, 114, 34}, "Install All", [this] { install(); }, Primary, !checking);
-      else if (needsRestart) button(c, {r.x + r.w - 130, r.y + 29, 114, 34}, "Restart…", [this] { dialog.ask(this, "Restart the computer?", "Save your work first.", {{"Cancel", nullptr}, {"Restart", [] { launch({"systemctl", "reboot"}); }, Primary}}); }, Primary);
+      else if (needsRestart) button(c, {r.x + r.w - 130, r.y + 29, 114, 34}, "Restart…", [this] { dialog.ask(this, "Restart the computer?", "Save your work first.", {{"Cancel", nullptr}, {"Restart", [] { launch({"perch-session", "--reboot"}); }, Primary}}); }, Primary);
       else if (needsDesktop) button(c, {r.x + r.w - 156, r.y + 29, 140, 34}, "Restart Desktop", [] {  // this window comes back too, as the new version
         launch({"perch-session", "--restart"});
         launch({"sh", "-c", "sleep 2; exec perch-settings updates"});
@@ -445,15 +447,11 @@ class Settings : public View {
   }
   static string pretty(const string& size) { size_t x = size.find('x'); return x == string::npos ? size : size.substr(0, x) + " × " + size.substr(x + 1); }
   void otherSize(const string& out, const string& now) {
-    dialog.prompt(this, "Width × height in pixels", pretty(now), "Use This Size", [this, out](string v) {
-      vector<int> n;
-      for (size_t i = 0; i < v.size();) {
-        if (!isdigit((unsigned char)v[i])) { i++; continue; }
-        n.push_back(atoi(v.substr(i, 6).c_str()));
-        while (i < v.size() && isdigit((unsigned char)v[i])) i++;
-      }
-      if (n.size() == 2 && n[0] >= 640 && n[1] >= 480 && n[0] <= 8192 && n[1] <= 8192) setMode(out, std::to_string(n[0]) + "x" + std::to_string(n[1]));
-      else dialog.ask(this, "That is not a size", "Enter two numbers, such as 3024 × 1964. The smallest is 640 × 480, the largest 8192 × 8192.", {{"OK", nullptr, Primary}});
+    size_t x = now.find('x');
+    dialog.promptPair(this, "Width and height in pixels", now.substr(0, x), x == string::npos ? "" : now.substr(x + 1), "Use This Size", [this, out](string a, string b) {
+      int w = atoi(trim(a).substr(0, 6).c_str()), h = atoi(trim(b).substr(0, 6).c_str());
+      if (w >= 640 && h >= 480 && w <= 8192 && h <= 8192) setMode(out, std::to_string(w) + "x" + std::to_string(h));
+      else dialog.ask(this, "That is not a size", "The smallest is 640 × 480, the largest 8192 × 8192.", {{"OK", nullptr, Primary}});
     });
   }
   void automatic(const string& out) {
@@ -534,7 +532,7 @@ class Settings : public View {
   }
   vector<AppMenu> menus() override {
     AppMenu v{"View", {}};
-    static const char* names[] = {"Appearance", "Display", "Sound", "Bluetooth", "Keyboard", "Printers", "Security", "Software Update", "Date and Time", "About"};
+    static const char* names[] = {"Appearance", "Display", "Sound", "Bluetooth", "Mouse & Trackpad", "Keyboard", "Printers", "Security", "Software Update", "Date and Time", "About"};
     for (int i = 0; i < Count; i++) v.items.push_back({names[i], [this, i] { page = Page(i); opened(); }, true, i == page});
     if (dialog.open) return {};
     return {{"File", {{"Close Window", [] { app.quit(); }, true, false, "Ctrl W"}}}, v};
@@ -558,8 +556,9 @@ class Settings : public View {
     string now = config::get("wallpaper", "tide");
     vector<string> names = wallpaperNames();
     if (now[0] == '/') names.push_back(now);
-    int per = names.size() > 6 ? 4 : 3, i = 0;
-    double tw = (r.w - 14 * (per - 1)) / per, th = tw * (per == 3 ? 0.50 : 0.60), x = r.x;
+    int per = 6, i = 0;
+    const double gap = 11;
+    double tw = (r.w - gap * (per - 1)) / per, th = tw * 0.60, x = r.x;
     for (auto& n : names) {
       Rect b{x, y, tw, th};
       cairo_save(c.cr);
@@ -576,9 +575,9 @@ class Settings : public View {
       cairo_restore(c.cr);
       if (n == now) c.stroke(b.inset(-3.5), t.accent, 15.5, 2.5); else c.stroke(b, t.hair, 12);
       zone(c, b, [n](const Mouse&) { config::set("wallpaper", n); });
-      if (++i % per == 0) { x = r.x; y += th + 14; } else x += tw + 14;
+      if (++i % per == 0) { x = r.x; y += th + gap; } else x += tw + gap;
     }
-    if (i % per) y += th + 14;
+    if (i % per) y += th + gap;
     c.text("Right-click a picture in Files to use your own.", {r.x + 4, y - 6, r.w, 22}, t.dim, {12});
     y += 26;
     const double R = 46;
@@ -662,6 +661,29 @@ class Settings : public View {
     });
     c.text(sound.muted ? "Muted" : std::to_string(int(std::round(sound.volume * 100))) + "%", {r.x + r.w - 76, y, 60, 34}, t.ink, {13, true, false, false, 1});
   }
+  void pointer(Canvas& c, Rect r) {
+    const Theme& t = theme();
+    double y = heading(c, r.x, r.y, "Scrolling");
+    auto line = [&](const char* name, const char* about, const char* key, const char* normal) {
+      c.text(name, {r.x + 16, y + 8, r.w - 90, 22}, t.ink);
+      c.text(about, {r.x + 16, y + 29, r.w - 90, 20}, t.dim, {12});
+      bool on = config::get(key, normal) == "on";
+      string k = key;
+      toggle(c, {r.x + r.w - 58, y, 42, 58}, on, [k, on] { config::set(k, on ? "off" : "on"); });
+    };
+    card(c, {r.x, y, r.w, 58});
+    line("Natural scrolling", "The page follows your fingers, as on a phone or a Mac.", "naturalscroll", "on");
+    y = heading(c, r.x, y + 82, "Pointer");
+    card(c, {r.x, y, r.w, 110});
+    c.text("Speed", {r.x + 16, y, 120, 52}, t.ink);
+    double v = (std::clamp(atof(config::get("pointerspeed", "0").c_str()), -1.0, 1.0) + 1) / 2;
+    c.text("Slow", {r.x + r.w - 330, y, 44, 52}, t.dim, {12});
+    slider(c, {r.x + r.w - 290, y, 220, 52}, v, [](double k) { char b[16]; k = k * 2 - 1; snprintf(b, sizeof b, "%d", int(std::lround((std::abs(k) < 0.08 ? 0 : k) * 100))); config::set("pointerspeed", string(b[0] == '-' ? "-" : "") + (std::abs(atoi(b)) >= 100 ? "1" : "0." + string(std::abs(atoi(b)) < 10 ? "0" : "") + std::to_string(std::abs(atoi(b))))); });
+    c.text("Fast", {r.x + r.w - 60, y, 44, 52}, t.dim, {12, false, false, false, 1});
+    rowLine(c, {r.x, y, r.w, 52});
+    y += 52;
+    line("Tap to click", "A tap on the trackpad counts as a press.", "tapclick", "on");
+  }
   void keyboard(Canvas& c, Rect r) {
     double y = heading(c, r.x, r.y, "Keyboard layout");
     string now = config::get("keyboard", "us");
@@ -684,12 +706,17 @@ class Settings : public View {
   }
   void security(Canvas& c, Rect r) {
     const Theme& t = theme();
-    double y = heading(c, r.x, r.y, "Screen lock");
-    card(c, {r.x, y, r.w, 104});
+    double y = heading(c, r.x, r.y, "Screensaver and lock");
+    card(c, {r.x, y, r.w, 156});
+    c.text("Screensaver after", {r.x + 16, y, 200, 52}, t.ink);
+    drawChoice(this, c, {r.x + r.w - 16 - 330, y + 10, 330, 32}, {{"2", "2 min"}, {"5", "5 min"}, {"10", "10 min"}, {"30", "30 min"}, {"0", "Never"}}, config::get("saverafter", "5"), [](string v) { config::set("saverafter", v); });
+    rowLine(c, {r.x, y, r.w, 52});
+    y += 52;
     c.text("Lock after", {r.x + 16, y, 200, 52}, hasPass ? t.ink : t.dim);
     drawChoice(this, c, {r.x + r.w - 16 - 330, y + 10, 330, 32}, {{"1", "1 min"}, {"5", "5 min"}, {"10", "10 min"}, {"30", "30 min"}, {"0", "Never"}}, config::get("lockafter", "10"), [](string v) { config::set("lockafter", v); });
     rowLine(c, {r.x, y, r.w, 52});
-    c.text(hasPass ? "The screen also locks when the computer sleeps." : "Set a password below to use the screen lock.", {r.x + 16, y + 52, r.w - 160, 52}, t.dim, {12.5});
+    c.text(hasPass ? "It also locks when the computer sleeps." : "Set a password below to use the screen lock.", {r.x + 16, y + 52, r.w - 260, 52}, t.dim, {12.5});
+    button(c, {r.x + r.w - 224, y + 62, 100, 32}, "Preview", [] { launch({"perch-session", "--saver"}); });
     button(c, {r.x + r.w - 116, y + 62, 100, 32}, "Lock Now", [] { launch({"perch-session", "--lock"}); }, Plain, hasPass);
     y = heading(c, r.x, y + 128, hasPass ? "Change password" : "Set a password");
     double fh = 34, rows = hasPass ? 3 : 2;
@@ -773,7 +800,7 @@ class Settings : public View {
     struct statvfs fs;
     string disk = statvfs("/", &fs) ? "" : humanSize(double(fs.f_bavail) * fs.f_frsize) + " free";
     vector<std::pair<string, string>> rows{{"Based on", "Debian " + debian}, {"Kernel", u.release}, {"Architecture", !strcmp(u.machine, "x86_64") ? "AMD64" : !strcmp(u.machine, "aarch64") ? "ARM64" : u.machine}, {"Processor", cpu},
-      {"Memory", mem}, {!access("/run/live/medium", F_OK) ? "Room for changes" : "Storage", disk}, {"Computer name", u.nodename}, {"Running for", b}};
+      {"Memory", mem}, {liveSession() ? "Room for changes" : "Storage", disk}, {"Computer name", u.nodename}, {"Running for", b}};
     double y = r.y + 164;
     card(c, {r.x, y, r.w, double(rows.size()) * 34});
     for (auto& [k, v] : rows) {
@@ -782,7 +809,7 @@ class Settings : public View {
       if (&k != &rows.back().first) rowLine(c, {r.x, y, r.w, 34});
       y += 34;
     }
-    if (!access("/run/live/medium", F_OK))
+    if (liveSession())
       c.text("This is a live session. Files and settings are kept in memory and disappear at shutdown. Use Install Pipit on the desktop to keep them.",
              {r.x + 4, y + 12, r.w - 8, 50}, t.dim, {12.5, false, false, true});
   }
@@ -793,9 +820,9 @@ class Settings : public View {
     c.fill({side, 0, w - side, h}, t.bg);
     c.glass({0, 0, side, h}, 0, Glass::Sidebar);
     c.fill({side - 1, 0, 1, h}, t.hair);
-    drawWindowLights(c, 20, BarH / 2, focused, hovering({14, BarH / 2 - 11, 66, 22}), true);
+    lights(c, BarH / 2);
     struct Tab { const char *name, *icon; unsigned tint; };
-    static const Tab tabs[] = {{"Appearance", "paint", 0x7B4DE0}, {"Display", "display", 0x1668E3}, {"Sound", "volume", 0xD93A74}, {"Bluetooth", "bluetooth", 0x1668E3}, {"Keyboard", "keyboard", 0x62626C},
+    static const Tab tabs[] = {{"Appearance", "paint", 0x7B4DE0}, {"Display", "display", 0x1668E3}, {"Sound", "volume", 0xD93A74}, {"Bluetooth", "bluetooth", 0x1668E3}, {"Mouse & Trackpad", "mouse", 0x0B8F87}, {"Keyboard", "keyboard", 0x62626C},
                                {"Printers", "printer", 0x0B8F87}, {"Security", "lock", 0x1E9E57}, {"Software Update", "refresh", 0x62626C}, {"Date and Time", "clock", 0xC96A06}, {"About", "info", 0x62626C}};
     for (int i = 0; i < Count; i++) {
       Rect b{10, BarH + 6 + i * 38.0, side - 21, 36};
@@ -806,13 +833,17 @@ class Settings : public View {
       c.text(tabs[i].name, {b.x + 41, b.y, b.w - 44, 36}, t.glassInk, {13, i == page});
       zone(c, b, [this, i](const Mouse&) { page = Page(i); opened(); });
     }
+    pageIn = approach(pageIn, 1, 0.20);
+    if (pageIn < 1) animate();
+    c.beginFade();
     c.text(tabs[page].name, {side + 26, 0, 300, BarH}, t.ink, {16, true});
-    Rect r{side + 26, BarH + 10, w - side - 52, h - BarH - 28};
+    Rect r{side + 26, BarH + 10 + 10 * (1 - pageIn), w - side - 52, h - BarH - 28};
     switch (page) {
       case Appearance: appearance(c, r); break;
       case Displays: displays(c, r); break;
       case SoundPage: soundPage(c, r); break;
       case Bluetooth: bluetooth(c, r); break;
+      case Pointer: pointer(c, r); break;
       case Keyboard: keyboard(c, r); break;
       case Printers: printers(c, r); break;
       case Updates: updates(c, r); break;
@@ -820,6 +851,7 @@ class Settings : public View {
       case Clock: clock(c, r); break;
       default: about(c, r);
     }
+    c.endFade(pageIn);
     dialog.paint(this, c);
   }
 };

@@ -1,0 +1,47 @@
+# The bird fades in on a dark sky; three dots swell in turn. Sizes follow the height of the screen.
+Window.SetBackgroundTopColor(0.055, 0.075, 0.165);
+Window.SetBackgroundBottomColor(0.016, 0.020, 0.050);
+
+logo.image = Image("logo.png");
+dot.image = Image("dot.png");
+logo.sprite = Sprite();
+for (i = 0; i < 3; i++) dots[i] = Sprite();
+note = Sprite();
+step = 0;
+height = 0;
+
+fun layout() {
+  global.width = Window.GetWidth(0);
+  global.height = Window.GetHeight(0);
+  side = Math.Int(global.height * 0.17);
+  logo.sprite.SetImage(logo.image.Scale(side, side));
+  logo.sprite.SetX(Window.GetX(0) + Math.Int((global.width - side) / 2));
+  logo.sprite.SetY(Window.GetY(0) + Math.Int(global.height * 0.36));
+  global.small = Math.Int(global.height * 0.012);
+  if (global.small < 8) global.small = 8;
+  scaled = dot.image.Scale(global.small, global.small);
+  for (i = 0; i < 3; i++) {
+    dots[i].SetImage(scaled);
+    dots[i].SetX(Window.GetX(0) + Math.Int(global.width / 2 - global.small / 2 + (i - 1) * global.small * 2.2));
+    dots[i].SetY(Window.GetY(0) + Math.Int(global.height * 0.66));
+  }
+}
+fun refresh() {
+  if (Window.GetHeight(0) != global.height || Window.GetWidth(0) != global.width) layout();
+  global.step++;
+  shown = global.step / 30;
+  if (shown > 1) shown = 1;
+  logo.sprite.SetOpacity(shown);
+  for (i = 0; i < 3; i++) {
+    wave = Math.Sin(global.step / 9 - i * 0.85);
+    if (wave < 0) wave = 0;
+    dots[i].SetOpacity(shown * (0.22 + 0.78 * wave));
+  }
+}
+Plymouth.SetRefreshFunction(refresh);
+
+fun quit() {  # this picture stays until the login screen takes over
+  logo.sprite.SetOpacity(1);
+  for (i = 0; i < 3; i++) dots[i].SetOpacity(0);
+}
+Plymouth.SetQuitFunction(quit);

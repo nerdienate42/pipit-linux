@@ -79,12 +79,16 @@ class Canvas {
   void icon(const string& name, Rect r, Color ink);  // see icons.cpp
   void image(cairo_surface_t* s, Rect r);
   void clip(Rect r);
+  void beginFade() { cairo_push_group(cr); }
+  void endFade(double alpha) { cairo_pop_group_to_source(cr); cairo_paint_with_alpha(cr, alpha); }
   void unclip();
   Rect clipRect() const { return clips.empty() ? Rect{-1e6, -1e6, 2e6, 2e6} : clips.back(); }
  private:
   vector<Rect> clips;
 };
 void drawWallpaper(cairo_t* cr, double w, double h, const string& name);
+void drawFlyingBird(cairo_t* cr, double x, double y, double span, double lift, double lean, Color c);  // lift from -1 to 1: where its wings are
+double mountainRidge(double x, unsigned seed);  // 0 to 1, the outline of the hills
 bool wallpaperDark(const string& name);  // is the top dark, so that white text suits it
 const vector<string>& wallpaperNames();
 
@@ -158,8 +162,9 @@ class View {
   bool hovering(Rect r) const { return mouseIn && !captured && r.has(mx, my); }
   bool pressing(Rect r) const { return captured && r.has(pressX, pressY); }
   // Unified title bar: window buttons on the left, empty space drags the window. Call before other widgets.
-  static constexpr double BarH = 52, LightsW = 84;
+  static constexpr double BarH = 52, LightX = 17, LightD = 16, LightStep = 25, LightsW = 98;  // buttons: left edge, size, distance; room they take
   void titlebar(Canvas& c, Rect r);
+  void lights(Canvas& c, double cy);  // the buttons once more, over something drawn after the title bar
   void tell(const char* message, long a = 0, long b = 0, long d = 0);  // to the window manager
   void animate();  // repaint again on the next frame
   enum Style { Plain, Primary, Danger, Flat };
@@ -184,7 +189,12 @@ class View {
   void publish();
   vector<GlassRegion> glassSent;
   string menusSent;
-  bool ticking = false;
+  bool ticking = false, unmapped = false;               // unmapped: to be mapped together with its first picture
+  struct Glide { double to = 0, last = 0; bool on = false; };
+  std::map<double*, Glide> glides;                      // lists on their way to where the wheel sent them
+  std::map<std::pair<int, int>, std::pair<double, long>> switches;  // where each toggle's knob is, and when it was last drawn
+  long paints = 0;
+  long long lastPaint = 0;
   struct Zone { Rect r; Action press, drag; };
   struct WheelZone { Rect r; std::function<void(double)> f; };
   vector<Zone> zones;
@@ -290,6 +300,8 @@ string humanSize(double bytes);    // decimal, as disks are sold
 string humanMemory(double bytes);  // binary, as memory is sold
 string lower(string s);
 double approach(double now, double target, double rate);  // one animation step, snaps when close
+extern double frameStep;  // how long the current step is, in units of 15 ms, so that speed does not depend on the frame rate
+bool liveSession();       // running from the USB stick or disc
 
 struct Sound { double volume = 0; bool muted = false, ok = false; bool operator==(const Sound&) const = default; };
 void readSound(std::function<void(Sound)> f);

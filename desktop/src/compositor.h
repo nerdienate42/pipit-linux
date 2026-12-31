@@ -12,7 +12,8 @@ struct Look {               // how the window manager wants a top-level window d
   XWindow content = 0;      // the client inside a frame, or 0
   int cx = 0, cy = 0;       // where the client sits
 };
-enum class Leave { Cut, Fade, Minimize };
+enum class Leave { Cut, Fade, Minimize, Slide, Unlock };
+enum class Arrive { Open, Dock, Slide };
 
 class Compositor {
  public:
@@ -24,7 +25,11 @@ class Compositor {
   void frame();                         // draws if anything changed
   void refresh() { treeDirty = true; }  // stacking or looks may have changed
   void damageAll();
-  void leaving(XWindow w, Leave how) { exits[w] = how; }
+  // spot: the window's icon in the dock. dir: 1 if the workspaces move to the left
+  void leaving(XWindow w, Leave how, int dir = 0, perch::Rect spot = {}) { exits[w] = {how, dir, spot}; }
+  void arriving(XWindow w, Arrive how, int dir = 0, perch::Rect spot = {}) { arrivals[w] = {how, dir, spot}; }
+  void crossfade(bool newWallpaper);     // to what the next frames look like, for a change of colours
+  void end(bool on);                     // fades to black before the session goes
   void quiet(XWindow w) { silent[w] = true; }   // next appearance without animation
   void morph(XWindow w);  // its next change of size is shown as a movement
   void preview(bool show, int x = 0, int y = 0, int w = 0, int h = 0);
@@ -50,7 +55,15 @@ class Compositor {
   void resize();
   bool active = false, treeDirty = true;
   std::vector<std::unique_ptr<Win>> wins;
-  std::map<XWindow, Leave> exits;
+  struct Exit { Leave how; int dir; perch::Rect spot; };
+  struct Entry { Arrive how; int dir; perch::Rect spot; };
+  std::map<XWindow, Exit> exits;
+  std::map<XWindow, Entry> arrivals;
+  double span(const Win& w) const;       // how long its animation takes
+  void tick();
+  void captureRoot();
+  bool primed = false, waking = false, fading = false, ending = false;
+  long long real = 0, now = 0, fadeFrom = 0, holdUntil = 0, endFrom = 0, started = 0;  // now: the clock of the animations
   std::map<XWindow, bool> silent;
   std::map<XWindow, long long> morphs;
   Box damage;

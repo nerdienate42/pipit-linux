@@ -1,7 +1,12 @@
 // perch-lock: covers the screen until the account's password is entered.
 // Exits with 0 only after PAM accepted the password; perch-session starts it again otherwise.
+// It also shows the screensaver, over the password field when nobody has touched anything for a while.
+//   --saver   only the screensaver. Any input ends it (exit code 3), unless _PERCH_LOCK_NOW has turned it into the lock meanwhile.
 #include "login.h"
+#include "saver.h"
 #include <X11/Xatom.h>
+#include <X11/extensions/Xfixes.h>
+#include <X11/extensions/dpms.h>
 #include <csignal>
 #include <cstring>
 #include <pwd.h>
@@ -39,16 +44,97 @@ int check() {
 
 class Lock : public LoginView {
  public:
-  bool grabbed = false;
-  Lock() {
+  bool grabbed = false, secure, saving;
+  double over = 0;  // how much of the screensaver covers the login picture
+  Scenery scenery;
+  cairo_surface_t* stage = nullptr;
+  long long touched = now(), began = now();
+  int fromX = -1, fromY = -1;
+  explicit Lock(bool saverOnly) : secure(!saverOnly), saving(saverOnly) {
+    if (saving) { over = 1; settle(); }
     if (passwd* p = getpwuid(getuid())) { user = p->pw_name; fullName = string(p->pw_gecos).substr(0, string(p->pw_gecos).find(',')); }
     long one = 1;
     XChangeProperty(app.dpy, xid, app.atom("_PERCH_LOCK"), XA_CARDINAL, 32, PropModeReplace, (unsigned char*)&one, 1);
-    say(1);  // programs close their menus, which hold the keyboard
+    if (secure) say(1);  // programs close their menus, which hold the keyboard
     show();
     hold();
     eachMinute(this);
+    play();
   }
+  static bool screenOff() {
+    CARD16 level = 0;
+    BOOL on = False;
+    int a, b;
+    return DPMSQueryExtension(app.dpy, &a, &b) && DPMSInfo(app.dpy, &level, &on) && on && level != DPMSModeOn;
+  }
+  void play() {  // about 25 pictures a second, none while the monitor sleeps
+    bool active = saving || over > 0;
+    if (active && !screenOff()) redraw();
+    app.timer(!active ? 1000 : screenOff() ? 2000 : saving && over == 1 ? 40 : 15, [this] { play(); });
+    int minutes = config::getInt("saverafter", 5);
+    if (!saving && secure && !busy && minutes > 0 && now() - touched > minutes * 60000LL) {
+      saving = true; began = now();
+      password.set("");
+      settle();
+    }
+  }
+  void settle() {  // where the pointer rests; moving away from there wakes the screen
+    XWindow r, c;
+    int x, y;
+    unsigned m;
+    XQueryPointer(app.dpy, app.root, &r, &c, &fromX, &fromY, &x, &y, &m);
+    XFixesHideCursor(app.dpy, app.root);
+  }
+  // Whether an event only wakes the screen and is not meant for the password field
+  bool wakes(XEvent& e) {
+    if (e.type != KeyPress && e.type != ButtonPress && e.type != MotionNotify) return false;
+    touched = now();
+    if (!saving) return false;
+    if (e.type == MotionNotify) {
+      if (now() - began < 400) { fromX = e.xmotion.x_root; fromY = e.xmotion.y_root; }
+      if (std::abs(e.xmotion.x_root - fromX) + std::abs(e.xmotion.y_root - fromY) < 8) return true;
+    }
+    saving = false;
+    XFixesShowCursor(app.dpy, app.root);
+    if (!secure) app.quit(3); else redraw();
+    return true;
+  }
+  void lockNow() {
+    if (secure) return;
+    secure = true;
+    grabbed = false;
+    say(1);
+    hold();
+  }
+  void paint(Canvas& c) override {
+    if (saving) over = std::min(1.0, over + 0.045 * frameStep); else if (secure) over = std::max(0.0, over - 0.05 * frameStep);
+    if (over < 1) LoginView::paint(c);
+    if (over <= 0) return;
+    if (over < 1) animate();
+    // Soft shapes on a screen seen from afar: 1400 pixels across are enough, and keep the processor cool
+    double k = std::min(1.0, 1400.0 / pw);
+    int W = std::max(1, int(pw * k)), H = std::max(1, int(ph * k));
+    if (!stage || cairo_image_surface_get_width(stage) != W || cairo_image_surface_get_height(stage) != H) {
+      if (stage) cairo_surface_destroy(stage);
+      stage = cairo_image_surface_create(CAIRO_FORMAT_RGB24, W, H);
+    }
+    cairo_t* cr = cairo_create(stage);
+    scenery.paint(cr, W, H, double(now() - began) / 1000);
+    cairo_destroy(cr);
+    cairo_save(c.cr);
+    cairo_scale(c.cr, w / W, h / H);
+    cairo_set_source_surface(c.cr, stage, 0, 0);
+    cairo_pattern_set_filter(cairo_get_source(c.cr), CAIRO_FILTER_BILINEAR);
+    cairo_paint_with_alpha(c.cr, over * over * (3 - 2 * over));
+    cairo_restore(c.cr);
+    time_t t = time(nullptr);
+    char b[64];
+    tm lt = *localtime(&t);
+    strftime(b, sizeof b, config::get("clock") == "12" ? "%-I:%M" : "%H:%M", &lt);
+    double size = std::clamp(h * 0.075, 36.0, 80.0);
+    c.text(b, {h * 0.06, h - h * 0.06 - size * 1.2, w / 2, size * 1.2}, rgb(0xFFFFFF, 0.85 * over), {size, true});
+  }
+  int holder = 0;
   void say(long v) { XChangeProperty(app.dpy, app.root, app.atom("_PERCH_LOCKED"), XA_CARDINAL, 32, PropModeReplace, (unsigned char*)&v, 1); }
   // Stays on top, and keeps trying until it owns both pointer and keyboard
   void hold() {
@@ -56,9 +142,10 @@ class Lock : public LoginView {
     bool k = XGrabKeyboard(app.dpy, xid, False, GrabModeAsync, GrabModeAsync, CurrentTime) == GrabSuccess;
     bool p = XGrabPointer(app.dpy, xid, False, ButtonPressMask | ButtonReleaseMask | PointerMotionMask, GrabModeAsync, GrabModeAsync, None, None, CurrentTime) == GrabSuccess;
     focused = true;
-    if (k && !grabbed) { grabbed = true; say(2); }  // 2: the screen is covered and safe to put to sleep
-    if (!k && !grabbed) say(1);
-    app.timer(k && p ? 1000 : 100, [this] { hold(); });
+    if (secure && k && !grabbed) { grabbed = true; say(2); }  // 2: the screen is covered and safe to put to sleep
+    if (secure && !k && !grabbed) say(1);
+    if (holder) app.cancel(holder);
+    holder = app.timer(k && p ? 1000 : 100, [this] { holder = 0; hold(); });
   }
   void submit(const string& pw) override {
     app.exec({"/proc/self/exe", "--check"}, [this](string, int st) {
@@ -77,8 +164,18 @@ int main(int argc, char** argv) {
   for (int s : {SIGHUP, SIGINT}) signal(s, SIG_IGN);
   if (!app.open("perch-lock")) return 1;
   XSelectInput(app.dpy, app.root, PropertyChangeMask | StructureNotifyMask | SubstructureNotifyMask);
-  Lock l;
+  bool saver = argc > 1 && !strcmp(argv[1], "--saver");
+  Atom order = app.atom("_PERCH_LOCK_NOW");
+  if (!saver) XDeleteProperty(app.dpy, app.root, order);
+  Lock l(saver);
+  auto obey = [&] {  // the order may be older than this program
+    Atom t; int f; unsigned long n, left; unsigned char* d = nullptr;
+    if (XGetWindowProperty(app.dpy, app.root, order, 0, 1, False, XA_CARDINAL, &t, &f, &n, &left, &d) == Success && d) { if (n) l.lockNow(); XFree(d); }
+  };
+  obey();
   app.filter = [&](XEvent& e) {
+    if (l.wakes(e)) return true;
+    if (e.type == PropertyNotify && e.xproperty.atom == order) { obey(); return true; }
     if (e.type == ConfigureNotify && e.xconfigure.window == app.root) { l.cover(); return true; }
     if (e.type == MapNotify && e.xmap.window != l.xid) { XRaiseWindow(app.dpy, l.xid); return true; }
     return e.xany.window == app.root && e.type != PropertyNotify;

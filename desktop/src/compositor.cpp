@@ -19,7 +19,7 @@ GLXContext ctx;
 int resizing = 0;
 GLXFBConfig pixmapConfig[2];  // [0] opaque, [1] with alpha
 bool haveConfig[2], yInverted[2];
-GLuint sceneTex, sceneFbo, blurTex[4], blurFbo[4], wallTex, wallFbo;
+GLuint sceneTex, sceneFbo, beforeTex, beforeFbo, blurTex[4], blurFbo[4], wallTex, wallFbo;
 GLuint content, shadow, glass, down, up, copy;
 
 long long nowMs() { timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000LL + t.tv_nsec / 1000000; }
@@ -104,8 +104,8 @@ vec4 at(vec2 o) { return texture2D(tex, clamp(vec2(p.x, size.y - p.y) / size + o
 void main() { gl_FragColor = (at(vec2(-1.0, 0.0)) + at(vec2(1.0, 0.0)) + at(vec2(0.0, -1.0)) + at(vec2(0.0, 1.0))
   + 2.0 * (at(vec2(-0.5, 0.5)) + at(vec2(0.5, 0.5)) + at(vec2(0.5, -0.5)) + at(vec2(-0.5, -0.5)))) / 12.0; })";
 const char* copyShader = R"(#version 120
-varying vec2 p; uniform sampler2D tex; uniform vec2 size;
-void main() { gl_FragColor = vec4(texture2D(tex, vec2(p.x, size.y - p.y) / size).rgb, 1.0); })";
+varying vec2 p; uniform sampler2D tex; uniform vec2 size; uniform float alpha, gain;
+void main() { gl_FragColor = vec4(texture2D(tex, vec2(p.x, size.y - p.y) / size).rgb * gain, 1.0) * alpha; })";
 
 GLuint compile(const char* fs) {
   GLuint prog = glCreateProgram();
@@ -147,8 +147,20 @@ void makeTarget(GLuint& tex, GLuint& fbo, int w, int h) {
   glBindFramebuffer(GL_FRAMEBUFFER, fbo);
   glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
 }
-constexpr double MorphTime = 260;
-double ease(double t) { t = std::clamp(t, 0.0, 1.0); return 1 - std::pow(1 - t, 3); }
+constexpr double MorphTime = 340;
+// Sets off gently and settles slowly: a Bezier curve through (0.26, 0) and (0.10, 1)
+double ease(double t) {
+  t = std::clamp(t, 0.0, 1.0);
+  double lo = 0, hi = 1, u = t;
+  for (int i = 0; i < 18; i++) {
+    double v = 1 - u, x = 3 * v * v * u * 0.26 + 3 * v * u * u * 0.10 + u * u * u;
+    (x < t ? lo : hi) = u;
+    u = (lo + hi) / 2;
+  }
+  return 3 * (1 - u) * u * u + u * u * u;
+}
+double settle(double t) { t = std::clamp(t, 0.0, 1.0); return 1 - std::pow(1 - t, 3); }
+double both(double t) { t = std::clamp(t, 0.0, 1.0); return t * t * (3 - 2 * t); }
 }  // namespace
 
 struct Compositor::Win {
@@ -164,6 +176,10 @@ struct Compositor::Win {
   vector<GlassRegion> glass;
   long long born = 0, dying = 0;
   Leave leave = Leave::Cut;
+  Arrive arrive = Arrive::Open;
+  int dir = 0;
+  Rect spot{0, 0, 0, 0};
+  bool veil() const { for (auto& g : glass) if (Glass(g.material) == Glass::Scrim) return true; return false; }  // the app launcher
   // Growing or shrinking to a new size: where it came from, and its last picture there
   long long morph = 0;
   Rect from{0, 0, 0, 0};
@@ -266,6 +282,7 @@ bool Compositor::start() {
   XSetSelectionOwner(dpy, cm, owner, CurrentTime);
   app.composited = active = true;
   resize();
+  captureRoot();
   XMapWindow(dpy, out);
   XMapWindow(dpy, overlay);
   fprintf(stderr, "perch-wm: compositing with %s%s\n", r.c_str(), software ? " (light effects)" : "");
@@ -275,6 +292,7 @@ bool Compositor::start() {
 void Compositor::resize() {
   W = DisplayWidth(dpy, app.screen); H = DisplayHeight(dpy, app.screen);
   XResizeWindow(dpy, out, W, H);
+  fading = waking = false;
   resizing = 2;  // Mesa's software renderer learns the new size from a full swap, not from a partial copy
   makeTarget(sceneTex, sceneFbo, W, H);
   makeTarget(wallTex, wallFbo, std::max(1, W / 2), std::max(1, H / 2));
@@ -313,7 +331,7 @@ void Compositor::dropOld(Win& w) {
 void Compositor::morph(XWindow w) { if (active) morphs[w] = nowMs(); }
 Rect Compositor::shownAt(const Win& w) const {
   if (!w.morph) return {double(w.x), double(w.y), double(w.w), double(w.h)};
-  double p = ease((nowMs() - w.morph) / MorphTime);
+  double p = ease((now - w.morph) / MorphTime);
   auto mid = [&](double a, double b) { return a + (b - a) * p; };
   return {mid(w.from.x, w.x), mid(w.from.y, w.y), mid(w.from.w, w.w), mid(w.from.h, w.h)};
 }
@@ -346,7 +364,8 @@ Compositor::Box Compositor::extent(const Win& w) const {
   for (auto& g : w.glass) if (g.shadow) m = std::max(m, app.px(44));
   Box b{w.x - m, w.y - m, w.x + w.w + m, w.y + w.h + m};
   if (w.morph) b = join(b, {int(w.from.x) - m, int(w.from.y) - m, int(w.from.x + w.from.w) + m + 1, int(w.from.y + w.from.h) + m + 1});
-  if (w.dying && w.leave == Leave::Minimize) b.y2 = H;
+  if ((w.dying && w.leave == Leave::Minimize) || (w.born && w.arrive == Arrive::Dock)) b = join(b, {int(w.spot.x), int(w.spot.y), int(w.spot.x + w.spot.w) + 1, H});
+  if ((w.dying && (w.leave == Leave::Slide || w.leave == Leave::Unlock)) || (w.born && (w.arrive == Arrive::Slide || w.lock)) || (w.animating() && w.veil())) b = {0, 0, W, H};
   return b;
 }
 
@@ -357,7 +376,6 @@ void Compositor::syncTree() {
   unsigned n = 0;
   if (!XQueryTree(dpy, app.root, &a, &b, &kids, &n)) return;
   std::vector<std::unique_ptr<Win>> next;
-  long long now = nowMs();
   for (unsigned i = 0; i < n; i++) {
     std::unique_ptr<Win> w;
     for (auto& o : wins) if (o && o->id == kids[i] && !o->dying) { w = std::move(o); break; }
@@ -388,9 +406,10 @@ void Compositor::syncTree() {
       }
       d = nullptr;  // while the lock screen is up nothing else may be drawn
       if (XGetWindowProperty(dpy, w->id, app.atom("_PERCH_LOCK"), 0, 1, False, XA_CARDINAL, &t, &f, &cnt, &left, &d) == Success && d) { w->lock = cnt > 0; XFree(d); }
-      if (w->lock) { silent[w->id] = true; damageAll(); }
       readGlass(*w);
-      if (!w->desktop && !silent.count(w->id)) w->born = now;
+      if (!w->desktop && !silent.count(w->id) && primed) w->born = now;
+      w->arrive = Arrive::Open;
+      if (auto to = arrivals.find(w->id); to != arrivals.end()) { w->arrive = to->second.how; w->dir = to->second.dir; w->spot = to->second.spot; arrivals.erase(to); }
       silent.erase(w->id);
       morphs.erase(w->id);
       damage = join(damage, extent(*w));
@@ -399,8 +418,8 @@ void Compositor::syncTree() {
       damage = join(damage, extent(*w));
       dropOld(*w);
       auto ex = exits.find(w->id);
-      Leave how = ex != exits.end() ? ex->second : lk.content || !w->popup ? Leave::Cut : Leave::Fade;
-      if (ex != exits.end()) exits.erase(ex);
+      Leave how = w->lock ? Leave::Unlock : ex != exits.end() ? ex->second.how : lk.content || !w->popup ? Leave::Cut : Leave::Fade;
+      if (ex != exits.end()) { w->dir = ex->second.dir; w->spot = ex->second.spot; exits.erase(ex); }
       if (w->damageId) { XDamageDestroy(dpy, w->damageId); w->damageId = 0; }
       if (how != Leave::Cut && w->tex) {  // keep the last picture and let it fade
         auto ghost = std::make_unique<Win>();
@@ -422,7 +441,7 @@ void Compositor::syncTree() {
         damage = join(damage, extent(*w));
         auto go = morphs.find(w->id);
         if ((size || moved) && go != morphs.end()) {
-          if (now - go->second < 600 && w->tex && !w->born) {
+          if (real - go->second < 600 && w->tex && !w->born) {
             Rect at0 = shownAt(*w);  // it may still be on its way from the last time
             dropOld(*w);
             w->from = at0; w->fromRadius = w->look.radius; w->morph = now;
@@ -453,8 +472,8 @@ void Compositor::syncTree() {
       damage = join(damage, extent(*o));
       dropOld(*o);
       damage = join(damage, extent(*o));
-      if (ex != exits.end() || o->popup) {
-        o->dying = now; o->born = 0; o->leave = ex != exits.end() ? ex->second : Leave::Fade;
+      if (ex != exits.end() || o->popup || o->lock) {
+        o->dying = now; o->born = 0; o->leave = o->lock ? Leave::Unlock : ex != exits.end() ? ex->second.how : Leave::Fade;
         o->damageId = 0;
         if (o->leave != Leave::Cut) { next.push_back(std::move(o)); continue; }
       }
@@ -470,7 +489,58 @@ void Compositor::syncTree() {
   for (auto& w : next) if (w->mapped && !w->inputOnly) now2.push_back(w->id);
   if (!same || now2 != order) { order = now2; damageAll(); }
   wins = std::move(next);
+  primed = true;
 }
+
+// Animations run by their own clock: when a frame takes long, they wait for it instead of jumping ahead
+void Compositor::tick() {
+  long long t = nowMs();
+  bool covering = false;  // the lock screen has to be there in time, however slow the machine
+  for (auto& w : wins) covering |= w->lock && w->born;
+  if (real) now += std::min<long long>(t - real, covering ? 1000 : software ? 90 : 34); else now = t;
+  real = t;
+}
+double Compositor::span(const Win& w) const {
+  if (w.dying) switch (w.leave) {
+    case Leave::Minimize: return 380;
+    case Leave::Slide: return 420;
+    case Leave::Unlock: return 560;
+    default: return w.veil() ? 280 : w.popup ? 150 : 210;
+  }
+  if (w.arrive != Arrive::Open) return w.arrive == Arrive::Dock ? 380 : 420;
+  return w.lock ? 340 : w.veil() ? 380 : w.popup ? 180 : 300;
+}
+void Compositor::captureRoot() {  // what the screen shows before the desktop does, to fade over from it
+  XWindowAttributes at;
+  if (!XGetWindowAttributes(dpy, app.root, &at) || at.depth != 24) return;
+  XImage* im = XGetImage(dpy, app.root, 0, 0, W, H, AllPlanes, ZPixmap);
+  if (!im) return;
+  if (im->bits_per_pixel == 32) {
+    std::vector<unsigned> px(size_t(W) * H);
+    for (int y = 0; y < H; y++) memcpy(&px[size_t(H - 1 - y) * W], im->data + size_t(y) * im->bytes_per_line, size_t(W) * 4);
+    makeTarget(beforeTex, beforeFbo, W, H);
+    glBindTexture(GL_TEXTURE_2D, beforeTex);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, W, H, GL_BGRA, GL_UNSIGNED_BYTE, px.data());
+    waking = fading = true;
+    started = nowMs();
+  }
+  XDestroyImage(im);
+}
+void Compositor::crossfade(bool newWallpaper) {
+  if (!active || waking || !primed) return;
+  tick();
+  makeTarget(beforeTex, beforeFbo, W, H);
+  glDisable(GL_SCISSOR_TEST);
+  glBindFramebuffer(GL_READ_FRAMEBUFFER, sceneFbo);
+  glBindFramebuffer(GL_DRAW_FRAMEBUFFER, beforeFbo);
+  glBlitFramebuffer(0, 0, W, H, 0, 0, W, H, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+  glBindFramebuffer(GL_FRAMEBUFFER, sceneFbo);
+  fading = true;
+  fadeFrom = now;
+  holdUntil = real + (newWallpaper ? 900 : 130);  // time for the programs to draw themselves anew
+  damageAll();
+}
+void Compositor::end(bool on) { tick(); ending = on; endFrom = now; damageAll(); }
 
 bool Compositor::event(XEvent& e) {
   if (!active) return false;
@@ -479,6 +549,7 @@ bool Compositor::event(XEvent& e) {
     for (auto& w : wins)
       if (w->damageId == d.damage) {
         w->stale = true;
+        if (w->desktop && fading) holdUntil = std::min(holdUntil, nowMs() + 80);
         damage = join(damage, {w->x + d.area.x, w->y + d.area.y, w->x + d.area.x + d.area.width, w->y + d.area.y + d.area.height});
       }
     return true;
@@ -552,7 +623,7 @@ void Compositor::updateWallpaperBlur(Win& w) {
     glScissor(0, 0, W, H);
     glUseProgram(copy);
     glBindTexture(GL_TEXTURE_2D, blurTex[0]);
-    set(copy, "size", W, H);
+    set(copy, "size", W, H); set(copy, "alpha", 1); set(copy, "gain", 1);
     quad(0, 0, W, H);
     if (!pass) { blur(all, wallTex); glDisable(GL_BLEND); }
   }
@@ -564,16 +635,25 @@ void Compositor::updateWallpaperBlur(Win& w) {
 
 void Compositor::draw(Win& w, Box clip) {
   const Theme& t = theme();
-  double k = app.scale, a = 1, z = 1, dy = 0;
-  long long now = nowMs();
+  double k = app.scale, a = 1, z = 1, dx = 0, dy = 0;
+  double cx = w.x + w.w / 2.0, cy = w.y + w.h / 2.0, small = w.w > 0 ? std::clamp(w.spot.w / w.w, 0.03, 0.4) : 1;
+  bool veil = w.animating() && w.veil();
   if (w.born) {
-    double p = ease((now - w.born) / 190.0);
-    a = std::min(1.0, p * 1.4); z = w.popup ? 1 : 0.94 + 0.06 * p; dy = w.popup ? (p - 1) * 6 * k : 0;
+    double t = (now - w.born) / span(w), q = ease(t);
+    if (w.arrive == Arrive::Dock) { a = std::min(1.0, t * 3.5); z = small + (1 - small) * q; dx = (w.spot.x + w.spot.w / 2 - cx) * (1 - q); dy = (w.spot.y + w.spot.h / 2 - cy) * (1 - q); }
+    else if (w.arrive == Arrive::Slide) dx = w.dir * (W + 40 * k) * (1 - q);
+    else if (w.lock) a = both(t);
+    else if (veil) { a = both(t * 1.15); z = 1.10 - 0.10 * q; }
+    else if (w.popup) { a = settle(t); dy = (a - 1) * 7 * k; }
+    else { a = both(t * 1.8); z = 0.92 + 0.08 * q; }
   }
   if (w.dying) {
-    double p = std::clamp((now - w.dying) / (w.leave == Leave::Minimize ? 260.0 : 130.0), 0.0, 1.0);
-    if (w.leave == Leave::Minimize) { double q = p * p * (3 - 2 * p); z = 1 - 0.86 * q; dy = q * (H - app.px(50) - (w.y + w.h / 2.0)); a = p > 0.55 ? 1 - (p - 0.55) / 0.45 : 1; }
-    else { a = 1 - p; z = w.popup ? 1 : 1 - 0.05 * p; }
+    double t = (now - w.dying) / span(w), q = ease(t);
+    if (w.leave == Leave::Minimize) { q = both(t); a = t > 0.65 ? std::max(0.0, 1 - (t - 0.65) / 0.35) : 1; z = 1 + (small - 1) * q; dx = (w.spot.x + w.spot.w / 2 - cx) * q; dy = (w.spot.y + w.spot.h / 2 - cy) * q; }
+    else if (w.leave == Leave::Slide) dx = -w.dir * (W + 40 * k) * q;
+    else if (w.leave == Leave::Unlock) { a = 1 - both(t); z = 1 + 0.07 * both(t); }
+    else if (veil) { a = 1 - both(t); z = 1 + 0.06 * q; }
+    else { a = 1 - both(t); z = w.popup ? 1 : 1 - 0.06 * q; }
   }
   Rect now0 = shownAt(w);
   double mx = now0.x + now0.w / 2, my = now0.y + now0.h / 2;
@@ -585,8 +665,8 @@ void Compositor::draw(Win& w, Box clip) {
       if (toRight) ww = now0.x + now0.w - x;
       if (toFoot) hh = now0.y + now0.h - y;
     }
-    if (z == 1) return Rect{x, y + dy, ww, hh};
-    return Rect{mx + (x - mx) * z, my + (y - my) * z + dy, ww * z, hh * z};
+    if (z == 1) return Rect{x + dx, y + dy, ww, hh};
+    return Rect{mx + (x - mx) * z + dx, my + (y - my) * z + dy, ww * z, hh * z};
   };
   Rect r = place(w.x, w.y, w.w, w.h);
   double mp = w.morph ? ease((now - w.morph) / MorphTime) : 1;
@@ -619,10 +699,10 @@ void Compositor::draw(Win& w, Box clip) {
     }
     glUseProgram(glass);
     set(glass, "size", W, H); set(glass, "opacity", a); set(glass, "px", std::max(1.0, std::round(k)));
-    set(glass, "clipRect", r.x, r.y, r.w, r.h); set(glass, "clipRadius", rad);
+    set(glass, "clipRect", r.x, r.y, r.w, r.h); set(glass, "clipRadius", veil ? 0 : rad);
     for (auto& g : w.glass) {
-      Rect q = place(w.x + g.x, w.y + g.y, g.w, g.h);
       Glass m = Glass(g.material);
+      Rect q = m == Glass::Scrim ? Rect{double(w.x + g.x), double(w.y + g.y), double(g.w), double(g.h)} : place(w.x + g.x, w.y + g.y, g.w, g.h);
       glBindTexture(GL_TEXTURE_2D, live && m != Glass::Sidebar ? blurTex[0] : wallTex);
       Color tint = t.dark ? rgb(0x1A1A20, 0.52) : rgb(0xFFFFFF, 0.50);
       double lens = 0, rim = 0, vivid = 1.5, sheen = 0;
@@ -667,6 +747,7 @@ void Compositor::preview(bool show, int x, int y, int w, int h) {
 
 void Compositor::frame() {
   if (!active) return;
+  tick();
   if (treeDirty) syncTree();
   bool moving = false;
   for (size_t i = 0; i < wins.size(); i++) {
@@ -674,6 +755,7 @@ void Compositor::frame() {
     if (w.animating()) damage = join(damage, extent(w)), moving = true;
   }
   if (pre.on || pre.a > 0) {
+    frameStep = std::clamp((real - lastFrame) / 15.0, 0.1, 3.0);
     double want = pre.on ? 1 : 0;
     double before = pre.a + pre.x + pre.y + pre.w + pre.h;
     pre.a = approach(pre.a, want, 0.25);
@@ -681,13 +763,13 @@ void Compositor::frame() {
     if (before != pre.a + pre.x + pre.y + pre.w + pre.h || (!pre.on && pre.a > 0)) { damageAll(); moving = true; }
   }
   damage = meet(damage, {0, 0, W, H});
-  if (damage.empty()) return;
-  long long now = nowMs();
-  if (now - lastFrame < 11) {  // at most one frame per refresh, however fast programs draw
-    if (!scheduled) { scheduled = true; app.timer(int(12 - (now - lastFrame)), [this] { scheduled = false; }); }
+  if (damage.empty() && !fading && !ending) return;
+  const int least = software ? 11 : 6;
+  if (real - lastFrame < least) {  // at most one frame per refresh, however fast programs draw
+    if (!scheduled) { scheduled = true; app.timer(int(least + 1 - (real - lastFrame)), [this] { scheduled = false; }); }
     return;
   }
-  lastFrame = now;
+  lastFrame = real;
   for (auto& w : wins) {
     if (!w->mapped || w->inputOnly) continue;
     if (w->stale && w->damageId) XDamageSubtract(dpy, w->damageId, None, None);
@@ -719,7 +801,9 @@ void Compositor::frame() {
     if (w.mapped && !w.inputOnly && (w.depth == 24 || w.desktop) && !w.animating() && w.look.radius == 0 && w.x <= d.x1 && w.y <= d.y1 && w.x + w.w >= d.x2 && w.y + w.h >= d.y2) { first = i; break; }
   }
   const Win* lock = nullptr;
-  for (auto& w : wins) if (w->mapped && w->lock) { lock = w.get(); first = 0; }
+  for (auto& w : wins) if (w->mapped && w->lock) { if (!w->animating()) lock = w.get(); first = 0; }  // alone, except while it comes and goes
+  if (lock && !waking) fading = false;
+  if (!d.empty()) {  // while only colours fade, the scene itself stays as it is
   glBindFramebuffer(GL_FRAMEBUFFER, sceneFbo);
   glViewport(0, 0, W, H);
   scissor(d);
@@ -739,27 +823,43 @@ void Compositor::frame() {
     set(glass, "vivid", 1.4); set(glass, "sheen", 0.1); set(glass, "lens", 0); set(glass, "bezel", 18); set(glass, "rim", 1.4);
     quad(pre.x, pre.y, pre.w, pre.h);
   }
+  }
   // Show it
   glBindFramebuffer(GL_FRAMEBUFFER, 0);
   glViewport(0, 0, W, H);
   static bool sub = epoxy_has_glx_extension(dpy, app.screen, "GLX_MESA_copy_sub_buffer");
-  bool part = software && sub && !resizing;
+  double left = 0, gain = ending ? 1 - both((now - endFrom) / 340.0) : 1;
+  if (fading) {
+    if (waking) {  // the first picture of the desktop is complete once wallpaper, dock and menu bar are there
+      int there = 0;
+      bool wall = false;
+      for (auto& w : wins) if (w->mapped && !w->inputOnly) { there++; wall |= w->desktop; }
+      if ((wall && there >= 3) || lock || real - started > 4000) { waking = false; holdUntil = real + 60; }
+      fadeFrom = now;
+    }
+    if (real < holdUntil) fadeFrom = now;
+    left = 1 - both((now - fadeFrom) / 420.0);
+    if (left <= 0) { fading = false; resizing = std::max(resizing, 1); }
+    moving = true;
+  }
+  if (gain > 0 && gain < 1) moving = true;
+  bool part = software && sub && !resizing && !fading && !ending;
   if (part) scissor(d); else glScissor(0, 0, W, H);
   glDisable(GL_BLEND);
   glUseProgram(copy);
   glBindTexture(GL_TEXTURE_2D, sceneTex);
-  set(copy, "size", W, H);
+  set(copy, "size", W, H); set(copy, "alpha", 1); set(copy, "gain", gain);
   quad(0, 0, W, H);
   glEnable(GL_BLEND);
+  if (left > 0) { glBindTexture(GL_TEXTURE_2D, beforeTex); set(copy, "alpha", left); quad(0, 0, W, H); }
   if (part) { glXCopySubBufferMESA(dpy, out, d.x1, H - d.y2, d.x2 - d.x1, d.y2 - d.y1); glFlush(); } else glXSwapBuffers(dpy, out);
   if (resizing) { resizing--; damageAll(); }
 
-  now = nowMs();
   for (size_t i = 0; i < wins.size(); i++) {
     Win& w = *wins[i];
-    if (w.born && now - w.born > 190) { w.born = 0; damage = join(damage, extent(w)); moving = true; }
+    if (w.born && now - w.born > span(w)) { damage = join(damage, extent(w)); w.born = 0; w.arrive = Arrive::Open; moving = true; }
     if (w.morph && now - w.morph > MorphTime) { damage = join(damage, extent(w)); dropOld(w); moving = true; }
-    if (w.dying && now - w.dying > (w.leave == Leave::Minimize ? 260 : 130)) { damage = join(damage, extent(w)); release(w); wins.erase(wins.begin() + i--); moving = true; }
+    if (w.dying && now - w.dying > span(w)) { damage = join(damage, extent(w)); release(w); wins.erase(wins.begin() + i--); moving = true; }
   }
   if ((moving || !damage.empty()) && !scheduled) { scheduled = true; app.timer(software ? 12 : 2, [this] { scheduled = false; }); }
 }

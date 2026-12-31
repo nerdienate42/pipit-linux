@@ -16,6 +16,8 @@ class LoginView : public View {
   long long shakeFrom = 0;
   cairo_surface_t* back = nullptr;
   string backKey;
+  double shade = 0, shadeTo = 0;  // the login screen comes out of the dark and goes back into it
+  std::function<void()> dark;
 
   LoginView() : View("Login", 10, 10, Popup) {
     password.secret = true;
@@ -27,6 +29,8 @@ class LoginView : public View {
   }
   virtual void submit(const string& pw) = 0;
   void closeRequest() override {}
+  void fadeIn() { shade = 1; shadeTo = 0; redraw(); }
+  void fadeOut(std::function<void()> then) { dark = std::move(then); shadeTo = 1; redraw(); }
   void cover() {
     App& a = App::get();
     pw = 0;  // the scale may have changed too
@@ -129,6 +133,13 @@ class LoginView : public View {
       zone(c, r, [act](const Mouse& m) { if (m.button == 1) act(); });
       x += 92;
     }
+    if (shade != shadeTo) {
+      shade += (shadeTo > shade ? 0.045 : -0.035) * frameStep;
+      if (std::abs(shade - shadeTo) < 0.05 || shade < 0 || shade > 1) shade = shadeTo;
+      animate();
+    }
+    if (shade > 0) c.fill({0, 0, w, h}, rgb(0x000000, shade * shade * (3 - 2 * shade)));
+    if (shade == 1 && shadeTo == 1 && dark) { auto f = std::move(dark); dark = nullptr; a.timer(40, f); }
   }
 };
 
