@@ -1,6 +1,6 @@
 # Pipit Linux
 
-I wanted to build my own custom Debian distro with a beautiful, Mac-like custom desktop while being super lightweight. It only uses about 425MB of memory when idle and requires 2.3GB of disk space. The OS comes in both ARM and AMD64 architectures and the ISO files are only about 704 MB and 842 MB, respectively. The world doesn't need another Linux distro but I wanted to see what it would take to build my own (with Claude) and customize it for myself. You're welcome to use it yourself if it suits your fancy. Ultimately I plan on using this project as a springboard for my next.
+I wanted to build my own custom Debian distro with a beautiful, Mac-like custom desktop while being super lightweight. It only uses about 425MB of memory when idle and requires 2.3GB of disk space. The OS comes in both ARM and AMD64 architectures and the ISO files are only about 704 MB and 842 MB, respectively. The world doesn't need another Linux distro but I wanted to see what it would take to build my own (with Claude) and customize it for myself. You're welcome to use it yourself if it suits your fancy.
 
 ![The Perch desktop](screenshot.png)
 
@@ -60,13 +60,6 @@ The installed system:
 - is **not encrypted**: the password keeps people out of the running system, but someone who takes the disk out,
   or starts the machine from another stick, can read the files
 
-## Printers, scanners, Bluetooth
-
-Printers from about the last ten years (AirPrint, IPP Everywhere, by network or USB) work without a driver and appear in the
-print sheet by themselves. Settings, Printers finds older ones; drivers for many Epson, Canon, Brother and Samsung models are included.
-Older HP printers need `sudo apt install printer-driver-hpcups`. Scanners that speak eSCL or WSD, and those SANE knows, appear in Scanner.
-Bluetooth devices are paired in Settings, Bluetooth.
-
 ## Keys
 
 | Keys | Action |
@@ -113,31 +106,6 @@ The desktop alone: `cmake -S desktop -B build && cmake --build build`
 
 On a machine without a graphics chip Mesa draws in software, and Perch switches to lighter effects by itself.
 `PERCH_EFFECTS=full` or `light` decides it by hand.
-
-## Send updates to installed systems
-
-Debian's packages update from Debian, Firefox from Mozilla. The desktop (`perch-desktop`) and the settings and package list of Pipit (`pipit-base`)
-come from an apt repository: a folder of files that any web server can offer. Pipit's own is the branch `gh-pages` of this repository,
-at `https://nerdienate42.github.io/pipit-linux`. To run one of your own, for a version you changed:
-
-1. Choose where it will live, for example a GitHub Pages site, and write the address into the file `repo-url`, such as
-   `https://example.org/pipit`. Every ISO built from then on looks there.
-2. Change what you like, then `VERSION=0.1.4 ./publish.sh`. Version numbers must go up.
-3. Copy the contents of `out/repo` to that address.
-
-Systems find it within a day, or at once with Settings, Software Update, Check Now.
-To add a program to every installed Pipit, add its package to `image/base.depends` and publish.
-A system installed from an ISO without an address gets one with `sudo /usr/lib/perch/admin source https://example.org/pipit`.
-
-The packages are signed with the key in `keys/`, which is made at the first build. **Keep a private copy of that folder and never publish it.**
-Whoever has it can send software to every Pipit, and without it installed systems accept no more updates.
-
-## Test
-
-    tests/desktop-test.sh <build dir>        # drives the desktop on a virtual display
-    tests/vm.sh start uefi usb vm1           # boots the ISO in QEMU (bios, uefi, secure or arm; cd or usb)
-    tests/vm.sh size vm1 1920 1080           # asks for another screen size, with GPU=virtio-vga or arm
-    tests/vm.sh shot vm1 screen.png
 
 ## License
 
