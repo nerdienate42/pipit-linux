@@ -138,6 +138,11 @@ void quad(double x, double y, double w, double h) {
   glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, v);
   glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 }
+void dropTarget(GLuint& tex, GLuint& fbo) {  // as large as the screen, so not kept for the next time
+  if (tex) glDeleteTextures(1, &tex);
+  if (fbo) glDeleteFramebuffers(1, &fbo);
+  tex = fbo = 0;
+}
 void makeTarget(GLuint& tex, GLuint& fbo, int w, int h) {
   if (!tex) { glGenTextures(1, &tex); glGenFramebuffers(1, &fbo); }
   glBindTexture(GL_TEXTURE_2D, tex);
@@ -147,7 +152,7 @@ void makeTarget(GLuint& tex, GLuint& fbo, int w, int h) {
   glBindFramebuffer(GL_FRAMEBUFFER, fbo);
   glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
 }
-constexpr double MorphTime = 340;
+constexpr double MorphTime = 340, NudgeTime = 520;
 // Sets off gently and settles slowly: a Bezier curve through (0.26, 0) and (0.10, 1)
 double ease(double t) {
   t = std::clamp(t, 0.0, 1.0);
@@ -638,6 +643,10 @@ void Compositor::draw(Win& w, Box clip) {
   double k = app.scale, a = 1, z = 1, dx = 0, dy = 0;
   double cx = w.x + w.w / 2.0, cy = w.y + w.h / 2.0, small = w.w > 0 ? std::clamp(w.spot.w / w.w, 0.03, 0.4) : 1;
   bool veil = w.animating() && w.veil();
+  if (w.desktop && nudging) {  // enlarged a little, so that no edge shows
+    double lean = std::sin(M_PI * ease((now - nudgeFrom) / NudgeTime));
+    z = 1 + 0.05 * lean; dx = -nudgeDir * W * 0.022 * lean;
+  }
   if (w.born) {
     double t = (now - w.born) / span(w), q = ease(t);
     if (w.arrive == Arrive::Dock) { a = std::min(1.0, t * 3.5); z = small + (1 - small) * q; dx = (w.spot.x + w.spot.w / 2 - cx) * (1 - q); dy = (w.spot.y + w.spot.h / 2 - cy) * (1 - q); }
@@ -750,6 +759,12 @@ void Compositor::frame() {
   tick();
   if (treeDirty) syncTree();
   bool moving = false;
+  if (nudging) {
+    if (!nudgeFrom) nudgeFrom = now;
+    if (now - nudgeFrom >= NudgeTime) nudging = false;
+    damageAll();
+    moving = true;
+  }
   for (size_t i = 0; i < wins.size(); i++) {
     Win& w = *wins[i];
     if (w.animating()) damage = join(damage, extent(w)), moving = true;
@@ -839,7 +854,7 @@ void Compositor::frame() {
     }
     if (real < holdUntil) fadeFrom = now;
     left = 1 - both((now - fadeFrom) / 420.0);
-    if (left <= 0) { fading = false; resizing = std::max(resizing, 1); }
+    if (left <= 0) { fading = false; dropTarget(beforeTex, beforeFbo); resizing = std::max(resizing, 1); }
     moving = true;
   }
   if (gain > 0 && gain < 1) moving = true;

@@ -1,0 +1,9 @@
+[Unit]
+Description=Driver for Broadcom Wi-Fi chips
+Before=NetworkManager.service
+ConditionPathExistsGlob=/sys/bus/pci/devices/*
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/pipit/wifi-firmware start

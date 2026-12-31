@@ -182,6 +182,14 @@ void reap() {
 }
 int tell(const char* what) {
   if (!app.open("perch-session")) return 1;
+  // After an update the session of before may still run. One older than 0.1.4 does not know how to end the computer.
+  string w = lower(what);
+  if (w == "reboot" || w == "poweroff") {
+    Atom t; int f; unsigned long n = 0, left; unsigned char* d = nullptr;
+    XGetWindowProperty(app.dpy, app.root, app.atom("_PERCH_CAN_END"), 0, 1, False, XA_CARDINAL, &t, &f, &n, &left, &d);
+    if (d) XFree(d);
+    if (!n) { execlp("systemctl", "systemctl", w.c_str(), nullptr); return 1; }
+  }
   XEvent e{};
   e.xclient.type = ClientMessage;
   e.xclient.window = app.root;
@@ -272,6 +280,8 @@ int main(int argc, char** argv) {
   };
   app.onConfig = [] { idleTime(); pointers.apply(); toolkits.apply(); };
   XDeleteProperty(app.dpy, app.root, app.atom("_PERCH_ENDING"));
+  long yes = 1;
+  XChangeProperty(app.dpy, app.root, app.atom("_PERCH_CAN_END"), XA_CARDINAL, 32, PropModeReplace, (unsigned char*)&yes, 1);
   pointers.start();
   toolkits.start();
   idleTime();
@@ -284,7 +294,7 @@ int main(int argc, char** argv) {
   }
   fit.settled = [] { if (app.wantedScale() != app.scale) restart(); };  // a Retina window became an ordinary one, or the other way
   fit.start();
-  app.timer(2000, reap, true);  // in case a signal was missed
+  app.timer(10000, reap, true);  // in case a signal was missed
   int code = app.run();
   if (locker) kill(locker, SIGKILL);
   return code;

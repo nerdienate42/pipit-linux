@@ -29,6 +29,7 @@ class Compositor {
   void leaving(XWindow w, Leave how, int dir = 0, perch::Rect spot = {}) { exits[w] = {how, dir, spot}; }
   void arriving(XWindow w, Arrive how, int dir = 0, perch::Rect spot = {}) { arrivals[w] = {how, dir, spot}; }
   void crossfade(bool newWallpaper);     // to what the next frames look like, for a change of colours
+  void nudge(int dir) { nudgeDir = dir; nudging = true; nudgeFrom = 0; treeDirty = true; }  // the wallpaper leans along when the workspace changes
   void end(bool on);                     // fades to black before the session goes
   void quiet(XWindow w) { silent[w] = true; }   // next appearance without animation
   void morph(XWindow w);  // its next change of size is shown as a movement
@@ -64,6 +65,9 @@ class Compositor {
   void captureRoot();
   bool primed = false, waking = false, fading = false, ending = false;
   long long real = 0, now = 0, fadeFrom = 0, holdUntil = 0, endFrom = 0, started = 0;  // now: the clock of the animations
+  bool nudging = false;
+  int nudgeDir = 0;
+  long long nudgeFrom = 0;
   std::map<XWindow, bool> silent;
   std::map<XWindow, long long> morphs;
   Box damage;

@@ -5,7 +5,7 @@ systemd systemd-sysv systemd-timesyncd systemd-zram-generator libpam-systemd dbu
 greetd passwd
 # Wi-Fi sticks and older chips, iPhones as modem (see base.depends)
 firmware-ath9k-htc firmware-carl9170 firmware-libertas firmware-zd1211 firmware-ti-connectivity bluez-firmware
-b43-fwcutter bzip2 wget usbmuxd
+b43-fwcutter bzip2 wget usbmuxd wireguard-tools linux-sysctl-defaults
 # start screen (its look comes from pipit-base)
 plymouth
 # command line basics

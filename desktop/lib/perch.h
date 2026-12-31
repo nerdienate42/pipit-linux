@@ -305,5 +305,8 @@ bool liveSession();       // running from the USB stick or disc
 
 struct Sound { double volume = 0; bool muted = false, ok = false; bool operator==(const Sound&) const = default; };
 void readSound(std::function<void(Sound)> f);
+void applySound(double volume, bool muted);  // sets it and remembers it for the next login
+void rememberSound(const Sound& s);          // after the volume keys
+void restoreSound();                         // once per session, when a sound device is there
 
 }  // namespace perch

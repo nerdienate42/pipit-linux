@@ -1,4 +1,4 @@
 #!/bin/sh
-# With a cable (or a phone's connection by USB) there, the firmware an old Wi-Fi chip lacks is fetched, once
-[ "$2" = up ] && [ -n "$(/usr/lib/pipit/wifi-firmware status)" ] || exit 0
+# With a cable (or a phone's connection by USB) there, what a Broadcom Wi-Fi chip lacks is fetched, once
+[ "$2" = up ] && [ -n "$(/usr/lib/pipit/wifi-firmware pending)" ] || exit 0
 exec systemd-run --quiet --collect --no-block --unit=pipit-wifi-firmware /usr/lib/pipit/wifi-firmware install

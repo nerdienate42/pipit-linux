@@ -11,6 +11,9 @@ The ISOs also hold packages from Debian 13, unmodified:
   https://snapshot.debian.org for exact older versions. If you cannot get the source of a package in an ISO there, open an issue here.
 - **Firmware.** Some packages from Debian's `non-free-firmware` section are included so that Wi-Fi, graphics and processors work.
   These are not free software. Their licenses allow passing them on unchanged.
+- **Broadcom's Wi-Fi driver.** The Intel and AMD ISO holds the module `wl`, built from Debian's package `broadcom-sta-dkms` for the kernel on the ISO.
+  It is not free software. Broadcom allows passing it on for use with its chips; the license is on the system in `/usr/share/doc/broadcom-sta/copyright`.
+  It is loaded only on computers with a chip that needs it.
 
 **Firefox is not included.** Pipit downloads it, unmodified, from Mozilla's own repository during the installation or when it is first opened.
 

@@ -8,13 +8,14 @@
 
 namespace perch {
 
-struct Net { bool wired = false, wifi = false, hasWifi = false; bool operator==(const Net&) const = default; };
+struct Net { bool wired = false, wifi = false, hasWifi = false, tunnel = false; bool operator==(const Net&) const = default; };
 inline Net readNet() {
   Net n;
   if (DIR* d = opendir("/sys/class/net")) {
     while (dirent* e = readdir(d)) {
       string i = e->d_name, base = "/sys/class/net/" + i;
       if (i[0] == '.' || i == "lo") continue;
+      n.tunnel |= readFile(base + "/uevent").find("DEVTYPE=wireguard") != string::npos;
       bool wl = !access((base + "/wireless").c_str(), F_OK) || !access((base + "/phy80211").c_str(), F_OK);
       n.hasWifi |= wl;
       if (access((base + "/device").c_str(), F_OK) || trim(readFile(base + "/operstate")) != "up") continue;
@@ -27,7 +28,9 @@ inline Net readNet() {
 
 struct Networks {
   struct Ap { string ssid, sec; int signal; bool active; };
+  struct Conn { string uuid, name, type, device; bool active = false; };  // what NetworkManager knows: type is wired, wifi or wireguard
   vector<Ap> aps;
+  vector<Conn> conns;
   Net net;
   string status, asking, wired;  // asking: the network that needs a password
   TextField pass;
@@ -43,8 +46,33 @@ struct Networks {
     }
     return f;
   }
+  void readConnections(std::function<void()> then = nullptr) {
+    App::get().exec({"nmcli", "-t", "-f", "UUID,TYPE,DEVICE,ACTIVE,NAME", "connection", "show"}, [this, then](string o, int) {
+      conns.clear();
+      for (auto& l : split(o, '\n')) {
+        auto f = fields(l);
+        if (f.size() < 5) continue;
+        string kind = f[1] == "802-3-ethernet" ? "wired" : f[1] == "802-11-wireless" ? "wifi" : f[1] == "wireguard" ? "wireguard" : "";
+        if (!kind.empty()) conns.push_back({f[0], f[4], kind, f[2], f[3] == "yes"});
+      }
+      std::stable_sort(conns.begin(), conns.end(), [](auto& a, auto& b) { return a.active != b.active ? a.active : lower(a.name) < lower(b.name); });
+      tell();
+      if (then) then();
+    });
+  }
+  void switchTunnel(const string& uuid, bool on) {
+    for (auto& c : conns) if (c.uuid == uuid) c.active = on;  // at once; the truth follows
+    status = "";
+    App::get().exec({"env", "LC_ALL=C", "nmcli", "-w", "20", "connection", on ? "up" : "down", "uuid", uuid}, [this, on](string, int st) {
+      if (st && on) status = "The tunnel did not start";
+      if (changed) changed();
+      readConnections();
+    });
+    tell();
+  }
   void refresh(bool rescan) {
     net = readNet();
+    readConnections();
     App::get().exec({"nmcli", "-t", "-f", "TYPE,STATE,CONNECTION", "device"}, [this](string o, int st) {
       wired = "";
       managed = st == 0;

@@ -1,0 +1,2 @@
+# what the Broadcom Wi-Fi driver is built with
+linux-headers-amd64 xz-utils

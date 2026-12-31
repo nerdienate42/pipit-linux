@@ -20,7 +20,7 @@ cp /usr/share/perch/greetd-live.toml /etc/greetd/config.toml
 systemctl enable NetworkManager systemd-timesyncd greetd >/dev/null 2>&1
 systemctl set-default graphical.target >/dev/null 2>&1
 # Nothing here runs on a schedule in a live session
-systemctl disable apt-daily.timer apt-daily-upgrade.timer dpkg-db-backup.timer e2scrub_all.timer fstrim.timer NetworkManager-wait-online.service >/dev/null 2>&1 || true
+systemctl disable apt-daily.timer apt-daily-upgrade.timer dpkg-db-backup.timer e2scrub_all.timer fstrim.timer e2scrub_reap.service NetworkManager-wait-online.service >/dev/null 2>&1 || true
 # The firewall is on from the start: nothing gets in that was not asked for
 sed -i 's/^ENABLED=.*/ENABLED=yes/' /etc/ufw/ufw.conf
 systemctl enable ufw >/dev/null 2>&1

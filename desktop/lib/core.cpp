@@ -8,6 +8,7 @@
 #include <cmath>
 #include <csignal>
 #include <cstdlib>
+#include <filesystem>
 #include <cstring>
 #include <clocale>
 #include <dirent.h>
@@ -628,6 +629,44 @@ void readSound(std::function<void(Sound)> f) {
     r.ok = st == 0 && c != string::npos;
     if (r.ok) { r.volume = atof(s.c_str() + c + 7); r.muted = s.find("MUTED") != string::npos; }
     f(r);
+  });
+}
+// The sound system keeps volumes too, but on some hardware it comes up silent all the same. So the desktop keeps what the user chose.
+static string soundFile() { return home() + "/.local/state/perch/volume"; }
+static long soundChanges = 0;
+static void setSoundNow(double v, bool muted) {
+  char b[16];
+  snprintf(b, sizeof b, "%.2f", std::clamp(v, 0.0, 1.0));
+  App::get().exec({"wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", b});
+  App::get().exec({"wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", muted ? "1" : "0"});
+}
+void rememberSound(const Sound& s) {
+  soundChanges++;
+  if (!s.ok) return;
+  std::error_code e;
+  std::filesystem::create_directories(home() + "/.local/state/perch", e);
+  writeFile(soundFile(), std::to_string(int(std::lround(s.volume * 100))) + (s.muted ? " muted\n" : "\n"));
+}
+void applySound(double v, bool muted) { setSoundNow(v, muted); rememberSound({v, muted, true}); }
+void restoreSound() {
+  static int tries = 0;
+  static bool found = false;
+  if (tries++ > 80) return;  // no sound device
+  App::get().exec({"wpctl", "inspect", "@DEFAULT_AUDIO_SINK@"}, [](string o, int st) {
+    if (st || o.find("node.name") == string::npos || o.find("auto_null") != string::npos) { App::get().timer(750, restoreSound); return; }
+    if (found) return;
+    found = true;
+    // The device's own settings may still arrive after it; look again twice
+    for (int ms : {1, 1500, 5000}) App::get().timer(ms, [] {
+      if (soundChanges) return;
+      readSound([](Sound now) {
+        if (!now.ok || soundChanges) return;
+        string kept = readFile(soundFile());
+        double v = kept.empty() ? (now.volume < 0.05 ? 0.5 : now.volume) : atoi(kept.c_str()) / 100.0;
+        bool muted = kept.find("muted") != string::npos;
+        if (std::abs(v - now.volume) > 0.015 || muted != now.muted) setSoundNow(v, muted);
+      });
+    });
   });
 }
 

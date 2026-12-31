@@ -402,7 +402,7 @@ class Install : public View {
     c.icon(up ? "check" : "wired", {a.x + 20, a.y + 20, 16, 16}, up ? rgb(0xFFFFFF) : t.ink);
     bool cable = !nets.wired.empty();
     c.text(up ? "Connected to the internet" : online == Asking ? "Looking for a connection…" : "No internet connection", {a.x + 56, a.y + 8, a.w - 70, 22}, t.ink, {13.5, true});
-    c.text(!nets.managed ? "The network service is not running" : cable ? "By cable" : nets.net.wifi ? "By Wi-Fi" : up ? "Ready" : nets.net.hasWifi ? "Connect a cable or choose a Wi-Fi network" : missing == "b43" || missing == "b43legacy" ? "This Wi-Fi chip needs firmware from Broadcom. Connect a cable, or a phone by USB, and it is fetched" : missing == "closed" ? "Connect a cable, or a phone by USB. This Wi-Fi chip has no free driver" : "Connect a cable. There is no Wi-Fi adapter Pipit can use",
+    c.text(!nets.managed ? "The network service is not running" : cable ? "By cable" : nets.net.wifi ? "By Wi-Fi" : up ? "Ready" : nets.net.hasWifi ? "Connect a cable or choose a Wi-Fi network" : missing == "b43" || missing == "b43legacy" ? "This Wi-Fi chip needs firmware from Broadcom. Connect a cable, or a phone by USB, and it is fetched" : missing == "wl" ? "This Wi-Fi chip needs a driver from Broadcom. Connect a cable, or a phone by USB, and it is fetched" : missing == "secureboot" ? "The driver of this Wi-Fi chip does not work with Secure Boot. Turn that off, or connect a cable" : missing == "closed" ? "Connect a cable, or a phone by USB. There is no driver for this Wi-Fi chip" : "Connect a cable. There is no Wi-Fi adapter Pipit can use",
            {a.x + 56, a.y + 28, a.w - 70, 20}, t.dim, {12.5});
     Rect f{r.x, nets.net.hasWifi ? r.y + r.h - 108 : a.y + a.h + 10, r.w, 108};
     card(c, f);

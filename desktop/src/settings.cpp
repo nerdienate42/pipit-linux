@@ -1,8 +1,9 @@
-// perch-settings: how the desktop looks, screens, sound, Bluetooth, keyboard, printers, security, updates, time.
+// perch-settings: how the desktop looks, screens, sound, networks, Bluetooth, keyboard, printers, security, updates, time.
 #include "bluetooth.h"
 #include "picture.h"
 #include "dialog.h"
 #include "layouts.h"
+#include "netpage.h"
 #include "screens.h"
 #include <cairo/cairo-xlib.h>
 #include <cmath>
@@ -20,7 +21,7 @@ App& app = App::get();
 
 class Settings : public View {
  public:
-  enum Page { Appearance, Displays, SoundPage, Bluetooth, Pointer, Keyboard, Printers, Security, Updates, Clock, About, Count } page = Appearance;
+  enum Page { Appearance, Displays, SoundPage, Network, Bluetooth, Pointer, Keyboard, Printers, Security, Updates, Clock, About, Count } page = Appearance;
   struct Mode { string output, size; bool current; };
   struct Output { string name; vector<Mode> modes; string wants = ""; };  // wants: the size it prefers
   vector<Output> outputs;
@@ -34,9 +35,10 @@ class Settings : public View {
   string revertOutput, revertMode;
   int countdown = 0, countTimer = 0;
   Dialog dialog;
+  NetPage network{this, &dialog};
 
   explicit Settings(const string& start) : View("Settings", 820, 600) {
-    static const char* ids[] = {"appearance", "display", "sound", "bluetooth", "pointer", "keyboard", "printers", "security", "updates", "time", "about"};
+    static const char* ids[] = {"appearance", "display", "sound", "network", "bluetooth", "pointer", "keyboard", "printers", "security", "updates", "time", "about"};
     for (int i = 0; i < Count; i++) if (start == ids[i]) page = Page(i);
     search.placeholder = "Search cities";
     search.onChange = [this] { scroll = 0; };
@@ -45,6 +47,7 @@ class Settings : public View {
     newPass.placeholder = "New password";
     again.placeholder = "Repeat the new password";
     for (auto f : {&oldPass, &newPass, &again}) { f->secret = true; f->onEnter = [this] { changePassword(); }; }
+    app.timer(2000, [this] { if (page == Network && visible) network.poll(); }, true);
     opened();
     show();
   }
@@ -58,6 +61,7 @@ class Settings : public View {
     focusField(nullptr);
     if (page == Displays) readModes();
     if (page == Security) { checkPassword(); firewall = trim(readFile("/etc/ufw/ufw.conf")).find("ENABLED=yes") != string::npos; }
+    if (page == Network) network.opened();
     if (page == Bluetooth) openBlue();
     if (page == Printers) findPrinters();
     if (page == Updates) { readUpdates(); if (access("/run/perch-update/status", F_OK) == 0) followUpdate(); }
@@ -532,13 +536,14 @@ class Settings : public View {
   }
   vector<AppMenu> menus() override {
     AppMenu v{"View", {}};
-    static const char* names[] = {"Appearance", "Display", "Sound", "Bluetooth", "Mouse & Trackpad", "Keyboard", "Printers", "Security", "Software Update", "Date and Time", "About"};
+    static const char* names[] = {"Appearance", "Display", "Sound", "Network", "Bluetooth", "Mouse & Trackpad", "Keyboard", "Printers", "Security", "Software Update", "Date and Time", "About"};
     for (int i = 0; i < Count; i++) v.items.push_back({names[i], [this, i] { page = Page(i); opened(); }, true, i == page});
-    if (dialog.open) return {};
+    if (dialog.open || network.sheet()) return {};
     return {{"File", {{"Close Window", [] { app.quit(); }, true, false, "Ctrl W"}}}, v};
   }
   bool key(const Key& k) override {
     if (dialog.key(this, k)) return true;
+    if (page == Network && network.key(k)) return true;
     if (k.ctrl && k.sym == XK_w) app.quit();
     if (page == Security && k.sym == XK_Tab) focusField(focus == &oldPass ? &newPass : focus == &newPass ? &again : hasPass ? &oldPass : &newPass);
     return true;
@@ -651,13 +656,10 @@ class Settings : public View {
     if (!sound.ok) { c.text("No sound device was found.", {r.x + 4, y, r.w, 30}, t.dim); return; }
     card(c, {r.x, y, r.w, 54});
     y += 10;
-    iconButton(c, {r.x + 10, y, 34, 34}, sound.muted ? "mute" : "volume", [this] { sound.muted = !sound.muted; app.exec({"wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", sound.muted ? "1" : "0"}); });
+    iconButton(c, {r.x + 10, y, 34, 34}, sound.muted ? "mute" : "volume", [this] { sound.muted = !sound.muted; applySound(sound.volume, sound.muted); });
     slider(c, {r.x + 48, y, r.w - 124, 34}, sound.muted ? 0 : sound.volume, [this](double v) {
       sound.volume = v; sound.muted = false;
-      char b[16];
-      snprintf(b, sizeof b, "%.2f", v);
-      app.exec({"wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", b});
-      app.exec({"wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "0"});
+      applySound(v, false);
     });
     c.text(sound.muted ? "Muted" : std::to_string(int(std::round(sound.volume * 100))) + "%", {r.x + r.w - 76, y, 60, 34}, t.ink, {13, true, false, false, 1});
   }
@@ -822,7 +824,7 @@ class Settings : public View {
     c.fill({side - 1, 0, 1, h}, t.hair);
     lights(c, BarH / 2);
     struct Tab { const char *name, *icon; unsigned tint; };
-    static const Tab tabs[] = {{"Appearance", "paint", 0x7B4DE0}, {"Display", "display", 0x1668E3}, {"Sound", "volume", 0xD93A74}, {"Bluetooth", "bluetooth", 0x1668E3}, {"Mouse & Trackpad", "mouse", 0x0B8F87}, {"Keyboard", "keyboard", 0x62626C},
+    static const Tab tabs[] = {{"Appearance", "paint", 0x7B4DE0}, {"Display", "display", 0x1668E3}, {"Sound", "volume", 0xD93A74}, {"Network", "wired", 0x1E9E57}, {"Bluetooth", "bluetooth", 0x1668E3}, {"Mouse & Trackpad", "mouse", 0x0B8F87}, {"Keyboard", "keyboard", 0x62626C},
                                {"Printers", "printer", 0x0B8F87}, {"Security", "lock", 0x1E9E57}, {"Software Update", "refresh", 0x62626C}, {"Date and Time", "clock", 0xC96A06}, {"About", "info", 0x62626C}};
     for (int i = 0; i < Count; i++) {
       Rect b{10, BarH + 6 + i * 38.0, side - 21, 36};
@@ -842,6 +844,7 @@ class Settings : public View {
       case Appearance: appearance(c, r); break;
       case Displays: displays(c, r); break;
       case SoundPage: soundPage(c, r); break;
+      case Network: network.paint(c, r); break;
       case Bluetooth: bluetooth(c, r); break;
       case Pointer: pointer(c, r); break;
       case Keyboard: keyboard(c, r); break;
@@ -852,6 +855,7 @@ class Settings : public View {
       default: about(c, r);
     }
     c.endFade(pageIn);
+    network.over(c);
     dialog.paint(this, c);
   }
 };

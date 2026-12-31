@@ -80,6 +80,19 @@ struct State {  // shared by the bar and the dock
 } state;
 std::function<void()> changed;  // redraws bar and dock
 std::function<void()> repoll;
+std::function<void()> resound;
+double readLight() {  // of the built-in screen, 0 to 1; -1 without one
+  double r = -1;
+  if (DIR* d = opendir("/sys/class/backlight")) {
+    while (dirent* e = readdir(d)) if (e->d_name[0] != '.') {
+      string b = string("/sys/class/backlight/") + e->d_name;
+      double most = atof(readFile(b + "/max_brightness").c_str());
+      if (most > 0) r = atof(readFile(b + "/brightness").c_str()) / most;
+    }
+    closedir(d);
+  }
+  return r;
+}
 
 App::Screen primary() { auto s = app.screens(); for (auto& x : s) if (x.primary) return x; return s[0]; }
 
@@ -202,11 +215,27 @@ class NetFly : public Flyout, public Networks {
   void opening() override {
     status = ""; asking = ""; pass.set(""); focus = nullptr;
     refresh(true);
-    tall = net.hasWifi ? 380 : 132;
+    fit();
+    readConnections([this] {  // the tunnels are known a moment after
+      fit();
+      if (visible && app.px(tall) != ph) moveResize(px, py, pw, app.px(tall));
+    });
   }
+  int tunnels() const { int n = 0; for (auto& k : conns) n += k.type == "wireguard"; return n; }
+  double below() const { return tunnels() * 40 + 44; }
+  void fit() { tall = (net.hasWifi ? 380 : 132) + below(); }
   void paint(Canvas& c) override {
     const Theme& t = theme();
     frame(c);
+    // at the foot: tunnels, and the way to everything else
+    double h = this->h - below(), fy = h;
+    for (auto& k : conns) if (k.type == "wireguard") {
+      c.icon("shield", {20, fy + 10, 18, 18}, k.active ? t.accent : t.glassInk);
+      c.text(k.name, {48, fy, w - 124, 38}, t.glassInk, {13, k.active});
+      toggle(c, {w - 60, fy, 42, 38}, k.active, [this, id = k.uuid, on = k.active] { switchTunnel(id, !on); });
+      fy += 40;
+    }
+    button(c, {10, fy + 4, w - 20, 32}, "Network Settings…", [this] { closeRequest(); launch({"perch-settings", "network"}); });
     c.text("Network", {18, 12, 120, 28}, t.glassInk, {14, true});
     if (net.hasWifi) {
       c.text("Wi-Fi", {w - 136, 12, 66, 28}, t.glassDim, {12.5, false, false, false, 1});
@@ -264,15 +293,14 @@ class ControlFly : public Flyout {
   double height() const { return 158 + (hasBlue ? 72 : 0) + 74 + (state.light >= 0 ? 74 : 0) + (state.bat.percent >= 0 ? 48 : 0); }
   void opening() override {
     hasBlue = Blue::hardware();
+    repoll();
+    resound();
     if (hasBlue) { blue.changed = [this] { if (visible) redraw(); }; blue.open(false); }
     tall = height();
   }
   void setSound(double v) {
     state.snd.volume = v; state.snd.muted = false;
-    char b[16];
-    snprintf(b, sizeof b, "%.2f", v);
-    app.exec({"wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", b});
-    app.exec({"wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "0"});
+    applySound(v, false);
     redraw();
     if (changed) changed();
   }
@@ -321,7 +349,7 @@ class ControlFly : public Flyout {
     auto& s = state.snd;
     level(c, y, "Sound", s.ok && !s.muted ? "volume" : "mute", s.muted ? 0 : s.volume, s.ok, [this](double v) { setSound(v); }, [this] {
       state.snd.muted = !state.snd.muted;
-      app.exec({"wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", state.snd.muted ? "1" : "0"});
+      applySound(state.snd.volume, state.snd.muted);
       redraw();
       if (changed) changed();
     });
@@ -730,6 +758,7 @@ class Dock : public View {
 
 class Bar : public View {
  public:
+  double deskAt = -1;  // the workspace mark, on its way
   Launchpad* pad;
   Confirm confirm;
   NetFly net;
@@ -882,7 +911,9 @@ class Bar : public View {
     item(34, &controls, [&](Rect r) { c.icon("controls", {r.x + 8, r.y + 3, 18, 18}, ink); });
     wheelZone(c, {x, 0, 34, h}, [this](double d) { if (state.snd.ok) controls.setSound(std::clamp(state.snd.volume - d * 0.05, 0.0, 1.0)); });
     auto& n = state.net;
-    item(34, &net, [&](Rect r) { c.icon(n.wired ? "wired" : n.wifi ? "wifi" : "offline", {r.x + 8, r.y + 3, 18, 18}, n.wired || n.wifi ? ink : faint); });
+    item(34, &net, [&](Rect r) { c.icon(n.wired ? "wired" : n.wifi ? "wifi" : "offline", {r.x + 8, r.y + 3, 18, 18}, n.wired || n.wifi ? ink : faint);
+      if (n.tunnel) { c.erase({r.x + 18, r.y + 11, 12, 13}); c.icon("shield", {r.x + 18.5, r.y + 11.5, 11, 11}, ink); }
+    });
     if (state.bat.percent >= 0) {
       string s = std::to_string(state.bat.percent) + "%";
       item(c.textWidth(s, {12.5}) + 46, &controls, [&](Rect r) {
@@ -895,15 +926,21 @@ class Bar : public View {
       });
     }
     x -= 4 * 16 + 12;
+    // The mark of the workspace glides to the next one, and stretches on its way
+    if (deskAt < 0) deskAt = state.desktop;
+    deskAt = approach(deskAt, state.desktop, 0.13);
+    double way = std::abs(deskAt - state.desktop);
+    if (way > 0) animate();
     for (int i = 0; i < 4; i++) {
-      bool cur = i == state.desktop, used = false;
+      bool used = false;
       for (auto& k : state.tasks) used |= k.desk == i;
       Rect cell{x + i * 16.0, 0, 16, h};
-      double s = cur ? 8 : 6;
-      Rect d{cell.x + 8 - s / 2, h / 2 - s / 2, s, s};
-      if (cur || used) c.fill(d, cur ? ink : faint, s / 2); else c.stroke(d, faint, s / 2);
+      Rect d{cell.x + 5, h / 2 - 3, 6, 6};
+      if (used) c.fill(d, faint, 3); else c.stroke(d, faint, 3);
       zone(c, cell, [i](const Mouse&) { tellWm(app.root, "_NET_CURRENT_DESKTOP", i); });
     }
+    double wide = 8 + 12 * std::min(1.0, way);
+    c.fill({x + deskAt * 16 + 8 - wide / 2, h / 2 - 4, wide, 8}, ink, 4);
   }
 };
 }  // namespace
@@ -924,17 +961,20 @@ int main() {
     if (n != state.net || b != state.bat) bar.redraw();
     state.net = n;
     state.bat = b;
-    readSound([&](Sound s) { if (bar.controls.captured || s == state.snd) return; state.snd = s; bar.redraw(); if (bar.controls.visible) bar.controls.redraw(); });
-    app.exec({"brightnessctl", "-m", "-c", "backlight"}, [](string o, int st) {
-      auto f = split(o, ',');
-      state.light = !st && f.size() > 3 ? atof(f[3].c_str()) / 100 : -1;
-    });
+    state.light = readLight();
     dock.checkTrash();
+  };
+  // Asking for the volume starts a program, so only when somebody looks or has changed it
+  resound = [&] {
+    readSound([&](Sound s) { if (bar.controls.captured || s == state.snd) return; state.snd = s; bar.redraw(); if (bar.controls.visible) bar.controls.redraw(); });
   };
   auto lockable = [&] { app.exec({"passwd", "-S"}, [](string o, int st) { auto f = split(o, ' '); canLock = !st && f.size() > 1 && f[1] == "P"; }); };
   lockable();
   dock.rebuild();
   repoll();
+  resound();
+  restoreSound();
+  app.timer(8000, [] { resound(); });
   bool pending = false;
   auto refresh = [&] {
     if (pending) return;
@@ -951,15 +991,22 @@ int main() {
       return false;
     }
     if (e.type == ClientMessage && e.xclient.message_type == app.atom("_PERCH_PANEL")) {
-      if (Atom(e.xclient.data.l[0]) == app.atom("MENU")) pad.toggle_(); else repoll();
+      if (Atom(e.xclient.data.l[0]) == app.atom("MENU")) pad.toggle_(); else { repoll(); resound(); }
       return true;
     }
     return false;
   };
   app.watchScreens([&] { bar.place(); dock.place(); });
   app.onConfig = [&] { if (!pad.visible) state.apps = installedApps(); dock.place(); readTasks(); dock.rebuild(); };
-  app.timer(5000, [&] { repoll(); }, true);
-  app.timer(60000, [&] { lockable(); if (!pad.visible) { state.apps = installedApps(); refresh(); } }, true);
+  app.timer(5000, [&] { repoll(); if (bar.controls.visible) resound(); }, true);
+  // New programs and a new password show in the dates of files
+  auto stamp = [](std::initializer_list<string> files) { long n = 0; struct stat s; for (auto& f : files) if (!stat(f.c_str(), &s)) n = n * 31 + s.st_mtim.tv_sec + s.st_mtim.tv_nsec; return n; };
+  auto apps = [stamp] { return stamp({"/usr/share/applications", "/usr/local/share/applications", home() + "/.local/share/applications", "/usr/share/perch/applications"}); };
+  auto secret = [stamp] { return stamp({"/etc/shadow"}); };
+  app.timer(30000, [&, apps, secret, a = apps(), k = secret()]() mutable {
+    if (long n = secret(); n != k) { k = n; lockable(); }
+    if (long n = apps(); n != a && !pad.visible) { a = n; state.apps = installedApps(); refresh(); }
+  }, true);
   // Tick on the minute
   std::function<void()> tick = [&] { bar.redraw(); app.timer(int(60 - time(nullptr) % 60) * 1000 + 50, tick); };
   tick();

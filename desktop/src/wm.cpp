@@ -319,6 +319,7 @@ void switchTo(int ws) {
   desktopShown = false;
   for (auto c : stack) if (c->shown() && c->ws == ws) syncMapped(c, Leave::Slide, dir);
   for (auto c : stack) if (!c->shown()) syncMapped(c, c->ws == old && !c->minimized ? Leave::Slide : Leave::Cut, dir);
+  comp.nudge(dir);
   setProp(root, "_NET_CURRENT_DESKTOP", XA_CARDINAL, {ws});
   focusTop();
 }
@@ -775,7 +776,7 @@ void screenshot() {
 }
 void volumeKey(vector<string> argv) {
   app.exec(argv, [](string, int) {
-    readSound([](Sound s) { if (s.ok) osd->level_(s.muted ? "mute" : "volume", s.muted ? 0 : s.volume); tellPanel("SOUND"); });
+    readSound([](Sound s) { if (s.ok) osd->level_(s.muted ? "mute" : "volume", s.muted ? 0 : s.volume); rememberSound(s); tellPanel("SOUND"); });
   });
 }
 void brightnessKey(const char* step) {

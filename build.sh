@@ -52,7 +52,7 @@ build_base() {
   say "Bootstrapping Debian trixie"
   bootstrap "$WORK/base" "$(list image/packages/base.list image/packages/$ARCH.list)" --dpkgopt=image/dpkg-excludes
   say "Preparing the compiler environment"
-  bootstrap "$WORK/sdk" "$(list image/packages/sdk.list)" --dpkgopt=image/dpkg-excludes
+  bootstrap "$WORK/sdk" "$(list image/packages/sdk.list $(ls image/packages/sdk-$ARCH.list 2>/dev/null))" --dpkgopt=image/dpkg-excludes
 }
 
 in_chroot() {
@@ -101,6 +101,23 @@ build_pipit_base() {
   rm -rf "$P"
 }
 
+# Broadcom's Wi-Fi driver for the kernel of the ISO, packed in the only way the kernel can unpack. Only computers with such a chip load it, see wifi-firmware.
+build_wl() {
+  local S=$WORK/sdk R=$1 k; k=$(basename "$(ls -d "$R"/lib/modules/*)")
+  say "Building the Broadcom Wi-Fi driver for $k"
+  rm -rf "$S/tmp/wl"; mkdir -p "$S/tmp/wl/lists/partial"; cp /etc/resolv.conf "$S/etc/resolv.conf"
+  echo "deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] $MIRROR trixie non-free" > "$S/tmp/wl/sources.list"
+  open_root "$S"
+  in_chroot "$S" sh -ec "cd /tmp/wl; o='-qq -o Dir::Etc::SourceList=/tmp/wl/sources.list -o Dir::Etc::SourceParts=/dev/null -o Dir::State::Lists=/tmp/wl/lists -o APT::Sandbox::User=root'
+    apt-get \$o update; apt-get \$o download broadcom-sta-dkms; dpkg-deb -x broadcom-sta-dkms_*.deb x
+    make -C /lib/modules/$k/build M=\$(echo /tmp/wl/x/usr/src/broadcom-sta-*) modules > log 2>&1 || { tail -20 log; exit 1; }
+    mv x/usr/src/broadcom-sta-*/wl.ko .; strip -g wl.ko; xz --check=crc32 --lzma2=dict=1MiB wl.ko"
+  close_root "$S"
+  install -D -m644 "$S/tmp/wl/wl.ko.xz" "$R/usr/lib/pipit/wl/$k/wl.ko.xz"
+  install -D -m644 "$S/tmp/wl/x/usr/share/doc/broadcom-sta-dkms/copyright" "$R/usr/share/doc/broadcom-sta/copyright"
+  rm -rf "$S/tmp/wl"
+}
+
 build_root() {
   say "Assembling the live system"
   rm -rf "$WORK/root"; cp -a "$WORK/base" "$WORK/root"
@@ -108,6 +125,9 @@ build_root() {
   cp "$WORK"/sdk/build/*.deb "$R/tmp/"
   open_root "$R"
   in_chroot "$R" sh -c 'dpkg -i /tmp/*.deb && rm /tmp/*.deb'
+  close_root "$R"
+  [ "$ARCH" != amd64 ] || build_wl "$R"
+  open_root "$R"
   cp -r --remove-destination --no-preserve=ownership image/overlay/. "$R/"
   sed -i "s/@VERSION@/$VERSION/g" "$R/etc/issue"
   [ -z "$REPO_URL" ] || in_chroot "$R" /usr/lib/perch/admin source "$REPO_URL"
@@ -117,6 +137,8 @@ build_root() {
   rm -rf "$R"/tmp/* "$R"/var/tmp/* "$R"/var/cache/apt/*.bin "$R"/var/cache/apt/archives/*.deb \
          "$R"/var/lib/apt/lists/*_* "$R"/var/log/*.log "$R"/var/log/apt/* "$R"/var/cache/debconf/*-old
   rm -f "$R/etc/resolv.conf"   # NetworkManager writes it
+  # Everything a first start would work out again (library cache, message catalogue) is in place already
+  touch -d yesterday "$R/usr"; touch "$R/etc/.updated" "$R/var/.updated"
   : > "$R/etc/machine-id"; rm -f "$R/var/lib/dbus/machine-id"
   du -shx "$R"
 }

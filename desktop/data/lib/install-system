@@ -404,10 +404,10 @@ cp $MEDIUM/live/vmlinuz "$T/boot/vmlinuz-$version"
 # ---- settings
 step 72 "Setting up your account"
 cat > $T/etc/fstab <<F
-UUID=$(blkid -s UUID -o value "$root") /         ext4 errors=remount-ro 0 1
+UUID=$(blkid -s UUID -o value "$root") /         ext4 noatime,errors=remount-ro 0 1
 F
 [ -z "$esp" ] || echo "UUID=$(blkid -s UUID -o value "$esp")  /boot/efi vfat umask=0077        0 1" >> $T/etc/fstab
-[ -z "$files" ] || echo "UUID=$(blkid -s UUID -o value "$files") /home     ext4 defaults          0 2" >> $T/etc/fstab
+[ -z "$files" ] || echo "UUID=$(blkid -s UUID -o value "$files") /home     ext4 noatime           0 2" >> $T/etc/fstab
 echo "$host" > $T/etc/hostname
 printf '127.0.0.1\tlocalhost\n127.0.1.1\t%s\n::1\t\tlocalhost ip6-localhost ip6-loopback\n' "$host" > $T/etc/hosts
 ln -sf "/usr/share/zoneinfo/$zone" $T/etc/localtime; echo "$zone" > $T/etc/timezone
@@ -451,7 +451,7 @@ fi
 
 step 78 "Preparing the first start"
 in_target dpkg --purge live-boot live-boot-initramfs-tools >/dev/null 2>&1 || fail "The live system could not be removed."
-in_target systemctl enable apt-daily.timer apt-daily-upgrade.timer fstrim.timer e2scrub_all.timer dpkg-db-backup.timer >/dev/null 2>&1 || true
+in_target systemctl enable apt-daily.timer apt-daily-upgrade.timer fstrim.timer dpkg-db-backup.timer >/dev/null 2>&1 || true
 rm -f $T/boot/initrd.img-*
 in_target update-initramfs -c -k "$version" >/dev/null 2>&1 || fail "The boot files could not be created."
 
@@ -466,14 +466,16 @@ fetch() {  # from percent $1 on, $2 percents wide, called $3: downloads what the
     [ "$kind" != dlstatus ] || step $((from + ${percent%%.*} * wide / 100)) "$what"
   done
 }
+complete_kernels() {  # a new kernel brings its own start files; without them the old one stays the only choice
+  for k in $(ls $T/lib/modules); do
+    [ ! -e "$T/boot/vmlinuz-$k" ] || [ -s "$T/boot/initrd.img-$k" ] || in_target update-initramfs -c -k "$k" || rm -f "$T/boot/vmlinuz-$k"
+  done
+}
 get_updates() {
   fetch 81 3 "Downloading updates" --with-new-pkgs upgrade || return 1
   step 84 "Installing updates"
   in_target apt-get $patience -y --no-download --with-new-pkgs upgrade || { in_target dpkg --configure -a; return 1; }
-  # A new kernel brings its own start files; without them the old one stays the only choice
-  for k in $(ls $T/lib/modules); do
-    [ ! -e "$T/boot/vmlinuz-$k" ] || [ -s "$T/boot/initrd.img-$k" ] || in_target update-initramfs -c -k "$k" || rm -f "$T/boot/vmlinuz-$k"
-  done
+  complete_kernels
 }
 get_firefox() {
   curl -sfI -m 15 -o /dev/null https://packages.mozilla.org/apt/dists/mozilla/Release || return 1
@@ -490,8 +492,12 @@ if [ "${O[updates]:-}" = 1 ] || [ "${O[firefox]:-}" = 1 ]; then
     timeout 600 chroot $T /usr/bin/env -i PATH=$PATH LC_ALL=C.UTF-8 apt-get $patience -qq update || true
     if [ "${O[updates]:-}" = 1 ]; then if get_updates; then touch /run/perch-install/updates; else echo "The updates were not all installed. They come with the next automatic update."; fi; fi
     if [ "${O[firefox]:-}" = 1 ]; then if get_firefox; then touch /run/perch-install/firefox; else echo "Firefox was not installed. It is fetched at its first start."; fi; fi
-    # Firmware only Broadcom may hand out, if this computer's Wi-Fi needs it
-    if [ -n "$(in_target /usr/lib/pipit/wifi-firmware status)" ]; then step 91 "Fetching Wi-Fi firmware"; in_target timeout 900 /usr/lib/pipit/wifi-firmware files || echo "The Wi-Fi firmware was not fetched. The next connection by cable does it."; fi
+    # What a Broadcom Wi-Fi chip needs, if this computer has one. The ISO's own driver fits only the ISO's kernel.
+    if [ -n "$(in_target env PIPIT_TARGET=1 /usr/lib/pipit/wifi-firmware pending)" ]; then
+      step 91 "Installing the Wi-Fi driver"
+      in_target env PIPIT_TARGET=1 timeout 2400 /usr/lib/pipit/wifi-firmware files || echo "The Wi-Fi driver was not installed. The next connection does it."
+      complete_kernels
+    fi
   else echo "There is no internet connection. Updates and Firefox come later."; fi
   in_target apt-get clean || true
   rm -f $T/etc/resolv.conf $T/usr/sbin/policy-rc.d $T/usr/share/applications/perch-install.desktop
