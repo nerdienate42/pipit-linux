@@ -105,7 +105,7 @@ struct PrintSheet {
     label("Both sides of the paper");
     w->button(c, {rx - 150, y + 1, 150, 32}, sides == 0 ? "No" : sides == 1 ? "Turn long edge" : "Turn short edge", [this] { sides = (sides + 1) % 3; });
     y += 44;
-    label("Colour");
+    label("Color");
     w->toggle(c, {rx - 42, y, 42, 34}, colour, [this] { colour = !colour; });
     y = d.y + d.h - 52;
     if (!note.empty()) c.text(note, {d.x + 24, y, d.w - 240, 34}, t.warn, {12.5});

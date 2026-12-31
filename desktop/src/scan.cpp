@@ -87,7 +87,7 @@ class Scanner : public View {
   }
   static string plain(const string& m) {
     string l = lower(m);
-    return l.find("colo") != string::npos ? "Colour" : l.find("gr") != string::npos ? "Grey" : l.find("line") != string::npos || l.find("bin") != string::npos || l.find("black") != string::npos ? "Black and white"
+    return l.find("colo") != string::npos ? "Color" : l.find("gr") != string::npos ? "Gray" : l.find("line") != string::npos || l.find("bin") != string::npos || l.find("black") != string::npos ? "Black and white"
          : l.find("flatbed") != string::npos ? "Glass" : l.find("adf") != string::npos || l.find("feeder") != string::npos ? "Paper feeder" + string(l.find("duplex") != string::npos ? ", both sides" : "") : m;
   }
   bool feeder() const { return plain(source).rfind("Paper feeder", 0) == 0; }

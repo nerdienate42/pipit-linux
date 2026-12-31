@@ -227,7 +227,7 @@ exit 0)";
       for (auto& [k, s] : icons) if (s) cairo_surface_destroy(s);
       icons.clear();
       load();
-      if (st && items.empty()) trouble = "The catalogue could not be fetched. Is the computer connected to the internet?";
+      if (st && items.empty()) trouble = "The catalog could not be fetched. Is the computer connected to the internet?";
       redraw();
     });
   }
@@ -408,7 +408,7 @@ mv "$1.part" "$1")";
     c.text(i.about, {v.x + 6, y, std::min(v.w - 24, 720.0), th}, t.ink, {13.5, false, false, true});
     y += th + 24;
     auto fact = [&](const char* k, const string& s) { if (s.empty()) return; c.text(k, {v.x + 6, y, 110, 26}, t.dim, {13}); c.text(s, {v.x + 120, y, v.w - 140, 26}, t.ink, {13}); y += 26; };
-    fact("Licence", i.licence);
+    fact("License", i.licence);
     fact("Package", i.package + ", from Debian");
     if (!i.page.empty()) { button(c, {v.x + 6, y + 8, 130, 32}, "Website", [u = i.page] { launch({"firefox", u}); }); y += 48; }
     c.unclip();
@@ -447,7 +447,7 @@ mv "$1.part" "$1")";
     if (dialog.open) return {};
     vector<MenuItem> v;
     for (auto& s : shelves()) v.push_back({s.title, [this, id = s.id] { go(id); }, true, shelf == s.id && search.text.empty()});
-    return {{"Store", {{"Search", [this] { focusField(&search); }, true, false, "Ctrl F"}, {"Fetch the Catalogue Again", [this] { fetch(); }, !loading}, {"Software Update…", [] { launch({"perch-settings", "updates"}); }}, {"", nullptr}, {"Close Window", [] { app.quit(); }, true, false, "Ctrl W"}}}, {"View", v}};
+    return {{"Store", {{"Search", [this] { focusField(&search); }, true, false, "Ctrl F"}, {"Fetch the Catalog Again", [this] { fetch(); }, !loading}, {"Software Update…", [] { launch({"perch-settings", "updates"}); }}, {"", nullptr}, {"Close Window", [] { app.quit(); }, true, false, "Ctrl W"}}}, {"View", v}};
   }
   void go(const string& id) { shelf = id; open = nullptr; search.set(""); scroll = 0; redraw(); }
   void paint(Canvas& c) override {
@@ -479,7 +479,7 @@ mv "$1.part" "$1")";
     if (loading && !items.empty()) c.text("Refreshing…", {w - 140, 0, 122, BarH}, t.dim, {12.5, false, false, false, 1});
     if (items.empty()) {
       c.icon(loading ? "bag" : "offline", {v.x + v.w / 2 - 28, v.y + v.h / 2 - 90, 56, 56}, t.dim);
-      c.text(loading ? "Fetching the catalogue from Debian…" : trouble, {v.x, v.y + v.h / 2 - 20, v.w, 26}, t.ink, {14.5, false, false, false, 0});
+      c.text(loading ? "Fetching the catalog from Debian…" : trouble, {v.x, v.y + v.h / 2 - 20, v.w, 26}, t.ink, {14.5, false, false, false, 0});
       if (loading) {
         double q = std::fmod(double(clock_()) / 1400, 2.0), at = q < 1 ? q : 2 - q;
         Rect b{v.x + v.w / 2 - 110, v.y + v.h / 2 + 22, 220, 6};

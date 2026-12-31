@@ -670,10 +670,10 @@ class Settings : public View {
     label("Appearance");
     drawChoice(this, c, {rx - 170, y + 8, 170, 30}, {{"light", "Light"}, {"dark", "Dark"}}, t.dark ? "dark" : "light", [](string v) { config::set("mode", v); });
     line();
-    label("Accent colour");
-    static const std::pair<const char*, unsigned> accents[] = {{"blue", 0x1668E3}, {"teal", 0x0B8F87}, {"violet", 0x7B4DE0}, {"rose", 0xD93A74}, {"amber", 0xC96A06}, {"graphite", 0x62626C}};
+    label("Accent Color");
+    static const std::pair<const char*, unsigned> accents[] = {{"blue", 0x1668E3}, {"teal", 0x0B8F87}, {"violet", 0x7B4DE0}, {"rose", 0xD93A74}, {"red", 0xD0252F}, {"amber", 0xC96A06}, {"graphite", 0x62626C}};
     string a = config::get("accent", "blue");
-    x = rx - 6 * 32 + 8;
+    x = rx - int(std::size(accents)) * 32 + 8;
     for (auto& [n, col] : accents) {
       Rect d{x, y + 11, 24, 24};
       c.gradient(d, 12, mix(rgb(col), rgb(0xFFFFFF), 0.18), rgb(col));

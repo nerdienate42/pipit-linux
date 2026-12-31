@@ -467,7 +467,7 @@ class Files : public View {
       });
       y += 31;
     };
-    head("Favourites");
+    head("Favorites");
     place("Home", "home", home());
     place("Desktop", "display", home() + "/Desktop");
     place("Documents", "text", home() + "/Documents");

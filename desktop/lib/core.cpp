@@ -146,7 +146,7 @@ void buildTheme() {
     t.glassInk = rgb(0x16161B); t.glassDim = rgb(0x16161B, 0.60); t.glassLift = rgb(0xFFFFFF, 0.42);
   }
   string a = conf["accent"];
-  unsigned c = a == "teal" ? 0x0B8F87 : a == "violet" ? 0x7B4DE0 : a == "rose" ? 0xD93A74 : a == "amber" ? 0xC96A06 : a == "graphite" ? 0x62626C : 0x1668E3;
+  unsigned c = a == "teal" ? 0x0B8F87 : a == "violet" ? 0x7B4DE0 : a == "rose" ? 0xD93A74 : a == "red" ? 0xD0252F : a == "amber" ? 0xC96A06 : a == "graphite" ? 0x62626C : 0x1668E3;
   t.accent = rgb(c);
   if (t.dark) t.accent = mix(t.accent, rgb(0xFFFFFF), 0.14);
   t.onAccent = rgb(0xFFFFFF);
@@ -160,7 +160,7 @@ const Theme& theme() { return current; }
 
 void config::reload() {
   conf.clear();
-  for (auto& l : split(readFile("/etc/perch/perch.conf") + "\n" + readFile(confPath()), '\n')) {
+  for (auto& l : split(readFile("/etc/perch/perch.conf") + "\n" + readFile("/etc/perch/edition.conf") + "\n" + readFile(confPath()), '\n')) {
     size_t eq = l.find('=');
     if (eq != string::npos && l[0] != '#') conf[trim(l.substr(0, eq))] = trim(l.substr(eq + 1));
   }
